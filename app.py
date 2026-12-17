@@ -57,9 +57,8 @@ def clean_ascii(val: str) -> str:
 
 @st.cache_resource
 def init_supabase() -> Client:
-    raw_url = clean_ascii(st.secrets.get("SUPABASE_URL", ""))
+    raw_url = "https://supabase.co"
     raw_key = clean_ascii(st.secrets.get("SUPABASE_KEY", ""))
-        raw_url = "https://supabase.co"
     return create_client(raw_url, raw_key)
 
 def get_fallback_data():
@@ -102,7 +101,7 @@ try:
     cloud_connected = True
 except Exception as db_err:
     df_inv, df_crm, df_ads = get_fallback_data()
-    st.warning(f"⚠️ 云端数据库暂时处于离线容错模式（请核对 Secrets 里的 SUPABASE_KEY 是否完整）：{db_err}")
+    st.warning(f"⚠️ 云端数据库暂时处于离线容错模式：{db_err}")
 
 # ================= 侧边栏：账号状态、公司抬头、Logo、GST与收款账号 =================
 with st.sidebar:
