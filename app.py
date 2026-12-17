@@ -3,7 +3,7 @@ import pandas as pd
 import json
 import tempfile
 import os
-from datetime import datetime
+from datetime import datetime, date
 from zoneinfo import ZoneInfo
 from fpdf import FPDF
 from openai import OpenAI
@@ -14,6 +14,16 @@ st.set_page_config(page_title="Magixity 业务智能中台", page_icon="🏢", l
 
 nz_now = datetime.now(ZoneInfo("Pacific/Auckland"))
 date_code = nz_now.strftime("%Y%m%d")
+
+# 标准主力型号价格与成本基准（用于第一页报价/发票及老板内部利润核算，不显示在库存表中）
+STANDARD_CABIN_CATALOG = {
+    "4m x 3m Standard Cabin": {"cost_usd": 1600.0, "price_nzd": 4799.0},
+    "6m x 3m Standard Cabin": {"cost_usd": 2000.0, "price_nzd": 5999.0},
+    "6m x 4m Standard Cabin": {"cost_usd": 2400.0, "price_nzd": 6999.0},
+    "8m x 3m Standard Cabin": {"cost_usd": 3300.0, "price_nzd": 9999.0},
+    "8m x 4m Standard Cabin": {"cost_usd": 3600.0, "price_nzd": 10599.0},
+    "12m x 4m Standard Cabin": {"cost_usd": 4500.0, "price_nzd": 12999.0},
+}
 
 # ================= 1. 安全登录门禁与角色权限隔离 =================
 if "logged_in" not in st.session_state:
@@ -51,7 +61,7 @@ if "custom_css" not in st.session_state:
 if st.session_state.custom_css:
     st.markdown(f"<style>{st.session_state.custom_css}</style>", unsafe_allow_html=True)
 
-# ================= 3. 初始化云端数据库连接（防缩写拼接 + 自动编码清洗） =================
+# ================= 3. 初始化云端数据库连接 =================
 def clean_ascii(val: str) -> str:
     return "".join(ch for ch in str(val).strip() if 32 <= ord(ch) <= 126)
 
@@ -62,46 +72,77 @@ def init_supabase() -> Client:
     return create_client(raw_url, raw_key)
 
 def get_fallback_data():
-    df_inv = pd.DataFrame([
-        {"id": 1, "型号 Model": "4m x 3m Standard Cabin", "现货数量 In Stock": 3, "在途数量 In Transit": 4, "货柜号 Container": "FFAU7196428", "预计到港 ETA": "2027-01-15", "USD成本 Cost(USD)": 1600, "NZD售价 Price(NZD)": 4799},
-        {"id": 2, "型号 Model": "6m x 3m Standard Cabin", "现货数量 In Stock": 4, "在途数量 In Transit": 6, "货柜号 Container": "FFAU7196428", "预计到港 ETA": "2027-01-15", "USD成本 Cost(USD)": 2000, "NZD售价 Price(NZD)": 5999},
-        {"id": 3, "型号 Model": "6m x 4m Standard Cabin", "现货数量 In Stock": 2, "在途数量 In Transit": 4, "货柜号 Container": "FFAU7196428", "预计到港 ETA": "2027-01-15", "USD成本 Cost(USD)": 2400, "NZD售价 Price(NZD)": 6999},
-        {"id": 4, "型号 Model": "8m x 3m Standard Cabin", "现货数量 In Stock": 1, "在途数量 In Transit": 2, "货柜号 Container": "TGBU8823109", "预计到港 ETA": "2027-02-05", "USD成本 Cost(USD)": 3300, "NZD售价 Price(NZD)": 9999},
-        {"id": 5, "型号 Model": "8m x 4m Standard Cabin", "现货数量 In Stock": 1, "在途数量 In Transit": 2, "货柜号 Container": "TGBU8823109", "预计到港 ETA": "2027-02-05", "USD成本 Cost(USD)": 3600, "NZD售价 Price(NZD)": 10599},
-        {"id": 6, "型号 Model": "12m x 4m Standard Cabin", "现货数量 In Stock": 1, "在途数量 In Transit": 2, "货柜号 Container": "TGBU8823109", "预计到港 ETA": "2027-02-05", "USD成本 Cost(USD)": 4500, "NZD售价 Price(NZD)": 12999},
+    df_inv = pd.DataFrame(columns=["id", "型号 Model", "现货数量 In Stock", "在途数量 In Transit", "货柜号 Container", "预计到港 ETA"])
+    df_crm = pd.DataFrame(columns=["id", "客户姓名 Name", "电话 Phone", "来源 Source", "意向型号 Model", "送货地 Location", "状态 Status", "备注 Notes"])
+    df_ads = pd.DataFrame(columns=["id", "平台 Platform", "本月花费 Spend(NZD)", "带来询盘 Leads", "已成交 Deals"])
+    df_proj = pd.DataFrame(columns=[
+        "id", "delivery_date", "warranty_end_date", "xero_invoice", "customer_name",
+        "phone", "email", "service_type", "model", "quantity", "site_address", "notes"
     ])
-    df_crm = pd.DataFrame([
-        {"id": 1, "客户姓名 Name": "Dave Mount", "电话 Phone": "", "来源 Source": "Trade Me / Email", "意向型号 Model": "6m x 3m Standard Cabin", "送货地 Location": "Cromwell (Depot)", "状态 Status": "待发正式报价 Quote Pending", "备注 Notes": "只保留外墙装饰板+推拉门+2窗，运费$3500"},
-    ])
-    df_ads = pd.DataFrame([
-        {"id": 1, "平台 Platform": "Google Ads", "本月花费 Spend(NZD)": 850, "带来询盘 Leads": 18, "已成交 Deals": 2},
-        {"id": 2, "平台 Platform": "Trade Me", "本月花费 Spend(NZD)": 520, "带来询盘 Leads": 26, "已成交 Deals": 3},
-        {"id": 3, "平台 Platform": "Facebook Ads", "本月花费 Spend(NZD)": 400, "带来询盘 Leads": 12, "已成交 Deals": 1},
-    ])
-    return df_inv, df_crm, df_ads
+    return df_inv, df_crm, df_ads, df_proj
 
 cloud_connected = False
 supabase = None
 try:
     supabase = init_supabase()
+
+    # 1) 读取 inventory 表（安全兼容空表）
     inv_res = supabase.table("inventory").select("*").order("id").execute()
-    df_inv = pd.DataFrame(inv_res.data).rename(columns={
-        "model": "型号 Model", "in_stock": "现货数量 In Stock", "in_transit": "在途数量 In Transit",
-        "container": "货柜号 Container", "eta": "预计到港 ETA", "cost_usd": "USD成本 Cost(USD)", "price_nzd": "NZD售价 Price(NZD)"
-    })
+    if inv_res.data:
+        df_inv = pd.DataFrame(inv_res.data).rename(columns={
+            "model": "型号 Model",
+            "in_stock": "现货数量 In Stock",
+            "in_transit": "在途数量 In Transit",
+            "container": "货柜号 Container",
+            "eta": "预计到港 ETA",
+        })
+        for col in ["id", "型号 Model", "现货数量 In Stock", "在途数量 In Transit", "货柜号 Container", "预计到港 ETA"]:
+            if col not in df_inv.columns:
+                df_inv[col] = 0 if "数量" in col else ""
+    else:
+        df_inv = pd.DataFrame(columns=["id", "型号 Model", "现货数量 In Stock", "在途数量 In Transit", "货柜号 Container", "预计到港 ETA"])
+
+    # 2) 读取 crm 表
     crm_res = supabase.table("crm").select("*").order("id").execute()
-    df_crm = pd.DataFrame(crm_res.data).rename(columns={
-        "name": "客户姓名 Name", "phone": "电话 Phone", "source": "来源 Source",
-        "model": "意向型号 Model", "location": "送货地 Location", "status": "状态 Status", "notes": "备注 Notes"
-    })
+    if crm_res.data:
+        df_crm = pd.DataFrame(crm_res.data).rename(columns={
+            "name": "客户姓名 Name", "phone": "电话 Phone", "source": "来源 Source",
+            "model": "意向型号 Model", "location": "送货地 Location", "status": "状态 Status", "notes": "备注 Notes"
+        })
+    else:
+        df_crm = pd.DataFrame(columns=["id", "客户姓名 Name", "电话 Phone", "来源 Source", "意向型号 Model", "送货地 Location", "状态 Status", "备注 Notes"])
+
+    # 3) 读取 ads 表
     ads_res = supabase.table("ads").select("*").order("id").execute()
-    df_ads = pd.DataFrame(ads_res.data).rename(columns={
-        "platform": "平台 Platform", "spend_nzd": "本月花费 Spend(NZD)", "leads": "带来询盘 Leads", "deals": "已成交 Deals"
-    })
+    if ads_res.data:
+        df_ads = pd.DataFrame(ads_res.data).rename(columns={
+            "platform": "平台 Platform", "spend_nzd": "本月花费 Spend(NZD)", "leads": "带来询盘 Leads", "deals": "已成交 Deals"
+        })
+    else:
+        df_ads = pd.DataFrame(columns=["id", "平台 Platform", "本月花费 Spend(NZD)", "带来询盘 Leads", "已成交 Deals"])
+
+    # 4) 读取 delivered_projects 表（已完成项目与3年质保）
+    proj_res = supabase.table("delivered_projects").select("*").order("delivery_date", desc=True).execute()
+    if proj_res.data:
+        df_proj = pd.DataFrame(proj_res.data)
+    else:
+        df_proj = pd.DataFrame(columns=[
+            "id", "delivery_date", "warranty_end_date", "xero_invoice", "customer_name",
+            "phone", "email", "service_type", "model", "quantity", "site_address", "notes"
+        ])
+
     cloud_connected = True
 except Exception as db_err:
-    df_inv, df_crm, df_ads = get_fallback_data()
-    st.warning(f"⚠️ 云端数据库暂时处于离线容错模式：{db_err}")
+    df_inv, df_crm, df_ads, df_proj = get_fallback_data()
+    st.warning(f"⚠️ 云端数据库连接提示：{db_err}")
+
+# 合并报价可选项（标准主力产品 + 库存表中新增的型号）
+quote_model_options = list(STANDARD_CABIN_CATALOG.keys())
+if not df_inv.empty:
+    for m in df_inv["型号 Model"].dropna().astype(str):
+        m_clean = m.strip()
+        if m_clean and m_clean not in quote_model_options:
+            quote_model_options.append(m_clean)
 
 # ================= 侧边栏：账号状态、公司抬头、Logo、GST与收款账号 =================
 with st.sidebar:
@@ -166,7 +207,7 @@ if final_prompt:
         st.warning("⚠️ 请先在 Streamlit Secrets 或左侧边栏填入有效的 OpenAI API Key（以 sk- 开头）。")
     else:
         client = OpenAI(api_key=api_key)
-        inv_context = df_inv.drop(columns=["USD成本 Cost(USD)"], errors="ignore").to_dict(orient="records") if not is_admin else df_inv.to_dict(orient="records")
+        inv_context = df_inv.drop(columns=["id"], errors="ignore").to_dict(orient="records")
         sys_prompt = f"""
         你是 Magixity Trading Limited 的智能业务助手。当前用户角色：{'管理员' if is_admin else '普通员工'}。
         当前库存数据：{inv_context}。
@@ -208,6 +249,7 @@ if is_admin:
     tabs = st.tabs([
         "📄 正式税务发票/报价 & Xero导出", 
         "📦 合同库存 & 维运网船期", 
+        "🛠️ 已交付项目 & 3年质保",
         "👥 客户跟进 (CRM)", 
         "📊 广告投放 ROI", 
         "🌐 Hostinger 官网联动"
@@ -216,6 +258,7 @@ else:
     tabs = st.tabs([
         "📄 正式税务发票/报价 & Xero导出", 
         "📦 现货库存 & 船期查询", 
+        "🛠️ 已交付项目 & 3年质保",
         "👥 客户跟进 (CRM)"
     ])
 
@@ -243,7 +286,7 @@ with tabs[0]:
         
         col_m, col_q = st.columns([3, 1])
         with col_m:
-            selected_model = st.selectbox("选择箱房型号 (Cabin Model)", df_inv["型号 Model"], index=1 if len(df_inv) > 1 else 0)
+            selected_model = st.selectbox("选择箱房型号 (Cabin Model)", quote_model_options, index=1 if len(quote_model_options) > 1 else 0)
         with col_q:
             qty = st.number_input("数量 (Qty)", min_value=1, value=1)
 
@@ -265,11 +308,11 @@ with tabs[0]:
         st.markdown("#### 3. 玻璃门升级 (Glass Sliding & Opening Doors)")
         col_d1, col_d2, col_d3 = st.columns(3)
         with col_d1:
-            qty_single_door = st.number_input("单开门 Single ($999)", min_value=0, value=0)
+            qty_single_door = st.number_input("单开门 Single (\$999)", min_value=0, value=0)
         with col_d2:
-            qty_double_door = st.number_input("双开门 Double ($1,499)", min_value=0, value=0)
+            qty_double_door = st.number_input("双开门 Double (\$1,499)", min_value=0, value=0)
         with col_d3:
-            qty_sliding_door = st.number_input("推拉门 Sliding ($1,499)", min_value=0, value=0)
+            qty_sliding_door = st.number_input("推拉门 Sliding (\$1,499)", min_value=0, value=0)
 
         st.markdown("#### 4. 内外装饰板与地板 (按平米计价 + 颜色选择)")
         col_iw1, col_iw2 = st.columns([1, 1.3])
@@ -334,9 +377,12 @@ with tabs[0]:
             deposit_pct = st.radio("锁单定金比例", [50, 100], index=1, horizontal=True)
 
     with c2:
-        row_info = df_inv[df_inv["型号 Model"] == selected_model].iloc[0]
-        unit_price_nzd = float(row_info["NZD售价 Price(NZD)"])
-        unit_cost_usd = float(row_info["USD成本 Cost(USD)"])
+        catalog_info = STANDARD_CABIN_CATALOG.get(selected_model, {"cost_usd": 0.0, "price_nzd": 0.0})
+        unit_price_nzd = float(catalog_info["price_nzd"])
+        unit_cost_usd = float(catalog_info["cost_usd"])
+
+        if unit_price_nzd == 0.0:
+            unit_price_nzd = st.number_input(f"自定义型号【{selected_model}】单价 (NZD, 不含税)", min_value=0.0, value=5999.0, step=100.0)
 
         en_int_wall = color_int_wall.split(" (")[0]
         en_ext_wall = color_ext_wall.split(" (")[0]
@@ -387,7 +433,7 @@ with tabs[0]:
 
         st.metric("含税总价 Grand Total (incl. GST)", f"${grand_total:,.2f} NZD", f"{deposit_pct}% 应付金额: ${deposit_amt:,.2f} NZD")
 
-        if is_admin:
+        if is_admin and unit_cost_usd > 0:
             est_cost_nzd = (unit_cost_usd * qty * usd_to_nzd) + ((subtotal - unit_price_nzd * qty) * 0.55)
             est_profit_nzd = net_total - est_cost_nzd
             margin_pct = (est_profit_nzd / net_total) * 100 if net_total > 0 else 0
@@ -609,7 +655,7 @@ with tabs[0]:
             if deposit_pct == 100:
                 terms_text = f"Terms & Conditions: 100% full payment (${deposit_amt:,.2f} NZD incl. GST) is required to lock in the order and schedule freight dispatch. Upon payment, this document serves as a valid Tax Invoice for New Zealand GST purposes."
             else:
-                terms_text = f"Terms & Conditions: A 50% deposit (${deposit_amt:,.2f} NZD incl. GST) is required to lock in the order. Remaining 50% balance payable prior to dispatch/delivery. This document serves as a valid Tax Invoice for New Zealand GST purposes."
+                terms_text = f"Terms & Conditions: A 50% deposit (\${deposit_amt:,.2f} NZD incl. GST) is required to lock in the order. Remaining 50% balance payable prior to dispatch/delivery. This document serves as a valid Tax Invoice for New Zealand GST purposes."
             pdf.multi_cell(182, 4.2, terms_text)
 
             return bytes(pdf.output())
@@ -636,29 +682,80 @@ with tabs[0]:
         with col_b2:
             st.download_button("📊 导出 Xero 逐行标准 CSV", data=xero_df.to_csv(index=False).encode("utf-8"), file_name=f"Xero_{doc_number}_{cust_name}.csv", mime="text/csv")
 
-# --- 模块 2：合同库存 & 维运网货柜追踪 (云端永久同步) ---
+# --- 模块 2：主要产品库存 & 批次在途追踪 (不含成本价格，同步报价主力品种) ---
 with tabs[1]:
-    st.subheader("Silverdale 现货库存 & 国内采购合同在途追踪 (云端实时同步)")
-    display_inv = df_inv.drop(columns=["id"], errors="ignore") if is_admin else df_inv.drop(columns=["id", "USD成本 Cost(USD)"], errors="ignore")
-    edited_inv = st.data_editor(display_inv, num_rows="dynamic" if is_admin else "fixed", use_container_width=True, disabled=not is_admin)
-    
-    if is_admin and st.button("💾 保存库存修改到云端数据库"):
-        if cloud_connected:
-            for idx, r in edited_inv.iterrows():
-                db_row = {
-                    "model": str(r["型号 Model"]),
-                    "in_stock": int(r["现货数量 In Stock"]),
-                    "in_transit": int(r["在途数量 In Transit"]),
-                    "container": str(r["货柜号 Container"]),
-                    "eta": str(r["预计到港 ETA"]),
-                    "cost_usd": float(r["USD成本 Cost(USD)"]),
-                    "price_nzd": float(r["NZD售价 Price(NZD)"])
-                }
-                if idx < len(df_inv):
-                    rec_id = int(df_inv.iloc[idx]["id"])
-                    supabase.table("inventory").update(db_row).eq("id", rec_id).execute()
+    st.subheader("📦 Silverdale 主要产品库存 & 批次在途追踪（云端实时同步）")
+
+    col_s1, col_s2 = st.columns([1.3, 3])
+    with col_s1:
+        if is_admin and st.button("🔄 一键同步报价单主力产品型号"):
+            existing_models = set(df_inv["型号 Model"].dropna().astype(str).tolist())
+            new_rows = []
+            for m_name in quote_model_options:
+                if m_name not in existing_models:
+                    new_rows.append({
+                        "id": None,
+                        "型号 Model": m_name,
+                        "现货数量 In Stock": 0,
+                        "在途数量 In Transit": 0,
+                        "货柜号 Container": "",
+                        "预计到港 ETA": ""
+                    })
+                    existing_models.add(m_name)
+            if new_rows:
+                if cloud_connected:
+                    insert_payload = [{
+                        "model": r["型号 Model"],
+                        "in_stock": 0,
+                        "in_transit": 0,
+                        "container": "",
+                        "eta": ""
+                    } for r in new_rows]
+                    supabase.table("inventory").insert(insert_payload).execute()
+                    st.success(f"✅ 已同步 {len(new_rows)} 个主力产品型号到云端库存！")
+                    st.rerun()
                 else:
-                    supabase.table("inventory").insert(db_row).execute()
+                    df_inv = pd.concat([df_inv, pd.DataFrame(new_rows)], ignore_index=True)
+            else:
+                st.info("所有主力产品型号均已在当前库存列表中。")
+    with col_s2:
+        st.caption("💡 无论同一批有几条货柜，均可在【在途数量】填该品种在途总数，并在【货柜号】中用逗号列出多个柜号（如 FFAU7196428, TGBU8823109）。")
+
+    display_inv = df_inv[["型号 Model", "现货数量 In Stock", "在途数量 In Transit", "货柜号 Container", "预计到港 ETA"]].copy()
+    edited_inv = st.data_editor(
+        display_inv,
+        num_rows="dynamic" if is_admin else "fixed",
+        use_container_width=True,
+        disabled=not is_admin,
+        key="main_inventory_editor",
+        column_config={
+            "型号 Model": st.column_config.TextColumn("主要产品型号 Model", required=True, width="large"),
+            "现货数量 In Stock": st.column_config.NumberColumn("现货数量 In Stock", min_value=0, step=1, default=0),
+            "在途数量 In Transit": st.column_config.NumberColumn("在途总数量 In Transit", min_value=0, step=1, default=0),
+            "货柜号 Container": st.column_config.TextColumn("在途货柜号 / 批次", help="多条货柜可用逗号分隔", default=""),
+            "预计到港 ETA": st.column_config.TextColumn("预计到港 ETA", help="格式: YYYY-MM-DD", default=""),
+        }
+    )
+    
+    if is_admin and st.button("💾 保存库存修改到云端数据库", type="primary"):
+        if cloud_connected:
+            clean_inv = edited_inv.dropna(subset=["型号 Model"]).copy()
+            clean_inv["型号 Model"] = clean_inv["型号 Model"].astype(str).str.strip()
+            clean_inv = clean_inv[clean_inv["型号 Model"] != ""]
+
+            # 安全清空旧记录再写入最新干净数据，彻底防止重复
+            supabase.table("inventory").delete().neq("id", -1).execute()
+            if not clean_inv.empty:
+                records_to_insert = []
+                for _, r in clean_inv.iterrows():
+                    records_to_insert.append({
+                        "model": str(r["型号 Model"]).strip(),
+                        "in_stock": int(r["现货数量 In Stock"] or 0),
+                        "in_transit": int(r["在途数量 In Transit"] or 0),
+                        "container": str(r["货柜号 Container"] or "").strip(),
+                        "eta": str(r["预计到港 ETA"] or "").strip(),
+                    })
+                supabase.table("inventory").insert(records_to_insert).execute()
             st.success("✅ 库存修改已永久保存至云端！")
             st.rerun()
         else:
@@ -668,8 +765,168 @@ with tabs[1]:
     c_num = st.text_input("输入要查询的货柜号 / 提单号", "FFAU7196428")
     st.link_button(f"🔍 前往维运网追踪货柜 [{c_num}] 船期与靠泊状态", "https://weiyun001.com")
 
-# --- 模块 3：CRM 客户管理 (云端永久同步) ---
+# --- 模块 3：已完成项目（供货 / 供货+安装）与 3 年质保追踪（自动扣减库存 & 关联 Xero） ---
 with tabs[2]:
+    st.subheader("🛠️ 已交付项目清单 & 3 年质保期追踪（每交付 1 套自动扣减现货库存）")
+
+    stock_model_choices = df_inv["型号 Model"].dropna().astype(str).tolist() if not df_inv.empty else quote_model_options
+
+    with st.expander("➕ 登记新交付项目（提交后自动扣减对应现货库存并开启 3 年质保）", expanded=True):
+        with st.form("form_delivered_project", clear_on_submit=True):
+            fc1, fc2, fc3 = st.columns(3)
+            with fc1:
+                p_cust_name = st.text_input("客户姓名 / 公司名 (Xero Contact) *", placeholder="例如: Dave Mount")
+                p_phone = st.text_input("联系电话 Phone", placeholder="例如: 021 123 4567")
+                p_email = st.text_input("电子邮箱 Email", placeholder="例如: dave@example.co.nz")
+            with fc2:
+                p_xero_inv = st.text_input("关联 Xero 发票号 (Invoice #)", placeholder="例如: INV-20261218-01")
+                p_service_type = st.selectbox("交付类型", ["供货+安装 (Supply & Install)", "单纯供货 (Supply Only)"])
+                p_address = st.text_input("项目 / 送货地址 Site Address", placeholder="例如: Cromwell / Auckland")
+            with fc3:
+                p_model = st.selectbox("交付主要产品型号 *", stock_model_choices)
+                p_qty = st.number_input("交付数量（自动扣减对应现货）", min_value=1, step=1, value=1)
+                p_deliv_date = st.date_input("交付 / 安装完成日期（质保起算日）", value=nz_now.date())
+
+            p_notes = st.text_input("项目配置备注（如：双层滑门、仅外墙装饰板、LBP地基信息等）")
+            p_auto_deduct = st.checkbox("自动从 Silverdale 现货库存扣减对应数量", value=True)
+
+            submit_proj = st.form_submit_button("✅ 确认交付并同步扣减库存", type="primary")
+
+            if submit_proj:
+                if not p_cust_name.strip() or not p_model.strip():
+                    st.error("请填写【客户姓名】和【交付主要产品型号】！")
+                elif not cloud_connected:
+                    st.error("当前云端数据库未连接，无法保存交付项目。")
+                else:
+                    try:
+                        # 精确计算 3 年质保到期日（兼容闰年 2 月 29 日）
+                        try:
+                            warranty_end = p_deliv_date.replace(year=p_deliv_date.year + 3)
+                        except ValueError:
+                            warranty_end = p_deliv_date.replace(year=p_deliv_date.year + 3, day=28)
+
+                        payload = {
+                            "xero_invoice": p_xero_inv.strip(),
+                            "customer_name": p_cust_name.strip(),
+                            "phone": p_phone.strip(),
+                            "email": p_email.strip(),
+                            "site_address": p_address.strip(),
+                            "service_type": p_service_type,
+                            "model": p_model.strip(),
+                            "quantity": int(p_qty),
+                            "delivery_date": p_deliv_date.isoformat(),
+                            "warranty_end_date": warranty_end.isoformat(),
+                            "notes": p_notes.strip(),
+                        }
+                        supabase.table("delivered_projects").insert(payload).execute()
+
+                        # 自动扣减 Silverdale 现货库存
+                        if p_auto_deduct:
+                            st_res = supabase.table("inventory").select("*").eq("model", p_model.strip()).execute()
+                            if st_res.data:
+                                row_data = st_res.data[0]
+                                old_stock = int(row_data.get("in_stock") or 0)
+                                new_stock = max(0, old_stock - int(p_qty))
+                                supabase.table("inventory").update({"in_stock": new_stock}).eq("id", row_data["id"]).execute()
+                                if old_stock < int(p_qty):
+                                    st.warning(f"⚠️ 交付记录已保存，但原现货库存不足（原库存 {old_stock}），已归零。")
+                                else:
+                                    st.success(f"✅ 已登记交付！现货库存【{p_model}】已自动减 {p_qty}（剩余 {new_stock}），3 年质保期至 {warranty_end}。")
+                            else:
+                                st.warning("⚠️ 交付记录已保存，但库存表中暂未找到该型号（请先在库存表同步型号），未自动扣减库存。")
+                        else:
+                            st.success(f"✅ 已登记交付（未扣减库存），3 年质保期至 {warranty_end}。")
+
+                        st.rerun()
+                    except Exception as e:
+                        st.error(f"登记交付项目失败：{e}")
+
+    # 展示已交付项目台账
+    if not df_proj.empty:
+        today_nz = nz_now.date()
+
+        def format_warranty(end_str):
+            try:
+                end_d = date.fromisoformat(str(end_str)[:10])
+                days_left = (end_d - today_nz).days
+                if days_left < 0:
+                    return f"🔴 已过保 ({abs(days_left)}天前)"
+                elif days_left <= 90:
+                    return f"🟡 即将到期 (剩{days_left}天)"
+                else:
+                    return f"🟢 质保中 (剩{days_left}天)"
+            except Exception:
+                return "未知"
+
+        df_proj["warranty_status"] = df_proj["warranty_end_date"].apply(format_warranty)
+
+        col_f1, col_f2 = st.columns([1, 2])
+        with col_f1:
+            f_service = st.selectbox("筛选交付类型", ["全部", "供货+安装 (Supply & Install)", "单纯供货 (Supply Only)"])
+        with col_f2:
+            f_search = st.text_input("🔍 搜索客户姓名 / Xero 发票号 / 地址 / 型号", "")
+
+        view_proj = df_proj.copy()
+        if f_service != "全部":
+            view_proj = view_proj[view_proj["service_type"] == f_service]
+        if f_search.strip():
+            kw = f_search.strip().lower()
+            view_proj = view_proj[
+                view_proj["customer_name"].astype(str).str.lower().str.contains(kw) |
+                view_proj["xero_invoice"].astype(str).str.lower().str.contains(kw) |
+                view_proj["site_address"].astype(str).str.lower().str.contains(kw) |
+                view_proj["model"].astype(str).str.lower().str.contains(kw)
+            ]
+
+        cols_to_show = [
+            "delivery_date", "warranty_end_date", "warranty_status",
+            "xero_invoice", "customer_name", "phone", "email",
+            "service_type", "model", "quantity", "site_address", "notes"
+        ]
+        st.dataframe(
+            view_proj[cols_to_show],
+            use_container_width=True,
+            hide_index=True,
+            column_config={
+                "delivery_date": "交付日期",
+                "warranty_end_date": "3年质保到期日",
+                "warranty_status": "质保状态",
+                "xero_invoice": "Xero 发票号",
+                "customer_name": "客户姓名",
+                "phone": "电话",
+                "email": "邮箱",
+                "service_type": "交付类型",
+                "model": "产品型号",
+                "quantity": "数量",
+                "site_address": "项目/送货地址",
+                "notes": "配置备注",
+            }
+        )
+
+        # 一键导出 Xero Contacts & 质保台账 CSV
+        xero_contacts_csv = pd.DataFrame({
+            "*ContactName": view_proj["customer_name"],
+            "EmailAddress": view_proj["email"],
+            "PhoneNumber": view_proj["phone"],
+            "POAddressLine1": view_proj["site_address"],
+            "XeroInvoiceRef": view_proj["xero_invoice"],
+            "ServiceType": view_proj["service_type"],
+            "ProductModel": view_proj["model"],
+            "DeliveryDate": view_proj["delivery_date"],
+            "WarrantyEndDate": view_proj["warranty_end_date"],
+        }).to_csv(index=False).encode("utf-8-sig")
+
+        st.download_button(
+            label="📥 导出已交付客户与3年质保台账 CSV（可直接导入 Xero Contacts）",
+            data=xero_contacts_csv,
+            file_name=f"Magixity_Delivered_Warranty_{date_code}.csv",
+            mime="text/csv",
+        )
+    else:
+        st.info("暂无已交付项目记录，上方填写交付信息并提交后，将自动扣减对应现货库存并开始计算 3 年质保期。")
+
+# --- 模块 4：CRM 客户管理 (云端永久同步) ---
+with tabs[3]:
     st.subheader("全渠道客户询盘与定金跟进表 (所有人可新增与更新状态)")
     display_crm = df_crm.drop(columns=["id"], errors="ignore")
     edited_crm = st.data_editor(display_crm, num_rows="dynamic", use_container_width=True)
@@ -697,7 +954,7 @@ with tabs[2]:
 
 # --- 仅管理员可见：广告 ROI 与 Hostinger 官网联动 ---
 if is_admin:
-    with tabs[3]:
+    with tabs[4]:
         st.subheader("各平台广告投入与真实成单回报率 (ROI)")
         display_ads = df_ads.drop(columns=["id"], errors="ignore")
         edited_ads = st.data_editor(display_ads, num_rows="dynamic", use_container_width=True)
@@ -717,22 +974,4 @@ if is_admin:
                         supabase.table("ads").insert(db_row).execute()
                 st.success("✅ 广告数据已保存！")
                 st.rerun()
-        total_spend = edited_ads["本月花费 Spend(NZD)"].sum()
-        total_leads = edited_ads["带来询盘 Leads"].sum()
-        total_deals = edited_ads["已成交 Deals"].sum()
-        cpl = total_spend / total_leads if total_leads > 0 else 0
-        st.info(f"📈 **本月汇总**：广告总投入 `${total_spend:,.2f} NZD` | 总有效询盘 `{total_leads}` 条 | 平均单条询盘成本 `${cpl:,.2f} NZD` | 总成交 `{total_deals}` 单")
-
-    with tabs[4]:
-        st.subheader("Hostinger 官网 (magixity.co.nz) 现货公告同步器")
-        st.write("在 Hostinger 网页编辑器中添加一个 **Embed Code（嵌入代码）** 模块，粘贴以下代码，即可把上方库存表里的最新现货与到港时间同步展示在官网上：")
-        embed_html = f"""<div style="font-family: Arial; padding: 15px; border: 1px solid #ddd; border-radius: 8px; background: #f9f9f9;">
-  <h3 style="margin-top:0;">🏗️ Magixity Silverdale Live Stock & Arrival Update</h3>
-  <ul>
-    <li><strong>4m x 3m Standard Cabin:</strong> {df_inv.iloc[0]['现货数量 In Stock']} In Stock</li>
-    <li><strong>6m x 3m Standard Cabin:</strong> {df_inv.iloc[1]['现货数量 In Stock']} In Stock (Next Container ETA: {df_inv.iloc[1]['预计到港 ETA']})</li>
-    <li><strong>6m x 4m Standard Cabin:</strong> {df_inv.iloc[2]['现货数量 In Stock']} In Stock</li>
-  </ul>
-  <p style="font-size: 12px; color: #666;">Last Updated: {nz_now.strftime('%Y-%m-%d %H:%M')} NZT</p>
-</div>"""
-        st.code(embed_html, language="html")
+        total_spend = edited_ads["本月花费 Spend(NZD)"].sum() if not edited_ads.empty else 0
