@@ -3,3 +3,4 @@ pandas
 fpdf2
 openai
 requests
+supabase
