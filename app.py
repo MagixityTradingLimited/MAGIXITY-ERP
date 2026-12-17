@@ -59,7 +59,6 @@ def clean_ascii(val: str) -> str:
 def init_supabase() -> Client:
     raw_url = clean_ascii(st.secrets.get("SUPABASE_URL", ""))
     raw_key = clean_ascii(st.secrets.get("SUPABASE_KEY", ""))
-    if not raw_url.startswith("https://") or "czcvemmnykcndhxmxzrt" not in raw_url:
         raw_url = "https://supabase.co"
     return create_client(raw_url, raw_key)
 
