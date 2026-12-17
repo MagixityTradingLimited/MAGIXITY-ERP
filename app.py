@@ -4,11 +4,16 @@ import json
 import tempfile
 import os
 from datetime import datetime
+from zoneinfo import ZoneInfo
 from fpdf import FPDF
 from openai import OpenAI
 
 # ================= 页面基础配置 =================
 st.set_page_config(page_title="Magixity 业务智能中台", page_icon="🏢", layout="wide")
+
+# 使用新西兰本地时间
+nz_now = datetime.now(ZoneInfo("Pacific/Auckland"))
+date_code = nz_now.strftime("%Y%m%d")
 
 # 初始化默认库存与标准售价数据
 if "inventory" not in st.session_state:
@@ -58,7 +63,7 @@ with st.sidebar:
     st.markdown("**🏦 银行收款账号 (印在单据底部)**")
     bank_name = st.text_input("开户银行 (Bank)", "ANZ Bank New Zealand")
     bank_acc_name = st.text_input("账户名称 (Account Name)", "Magixity Trading Limited")
-    bank_acc_num = st.text_input("银行账号 (Account Number)", "06-0000-0000000-00")
+    bank_acc_num = st.text_input("银行账号 (Account Number)", "06-0489-0835870-01")
 
 # ================= 顶部：中英文语音 & 文字 AI 指挥官 =================
 st.header("🎙️ AI 智能指挥官 (支持中英文语音或文字直接执行)")
@@ -128,9 +133,15 @@ with tab1:
         st.markdown("#### 1. 单据类型与客户信息")
         col_doc1, col_doc2 = st.columns(2)
         with col_doc1:
-            doc_type = st.selectbox("单据抬头类型 (Document Type)", ["TAX INVOICE / QUOTE", "TAX INVOICE", "FORMAL QUOTATION"])
+            doc_type = st.selectbox("单据抬头类型 (Document Type)", ["FORMAL QUOTATION", "TAX INVOICE", "TAX INVOICE / QUOTE"])
         with col_doc2:
-            doc_number = st.text_input("单据编号 (Invoice / Quote No.)", f"INV-{datetime.now().strftime('%Y%m%d')}-01")
+            # 根据单据类型自动生成对应前缀的编号 (QU- 或 INV-)
+            auto_prefix = "QU" if "QUOTATION" in doc_type else "INV"
+            default_doc_no = f"{auto_prefix}-{date_code}-01"
+            if "last_doc_type" not in st.session_state or st.session_state.last_doc_type != doc_type:
+                st.session_state.last_doc_type = doc_type
+                st.session_state.doc_number_val = default_doc_no
+            doc_number = st.text_input("单据编号 (自动匹配前缀，可手动改)", key="doc_number_val")
 
         cust_name = st.text_input("客户名称 (Customer Name)", "Dave Mount")
         cust_email = st.text_input("客户邮箱/电话 (Customer Contact - 选填)", "")
@@ -291,7 +302,7 @@ with tab1:
         preview_df = pd.DataFrame([{"项目 Description": i["desc"], "数量 Qty": i["qty"], "金额 Amount": f"${i['total']:,.2f}"} for i in line_items])
         st.dataframe(preview_df, use_container_width=True, hide_index=True)
 
-        # 获取 Logo 路径（精准匹配仓库根目录 LOGO.jpg 及常见变体）
+        # 获取 Logo 路径
         def get_logo_path():
             if uploaded_logo is not None:
                 ext = uploaded_logo.name.split(".")[-1]
@@ -304,9 +315,20 @@ with tab1:
                     return local_name
             return None
 
-        # 国际一线企业视觉风格 PDF 生成器 (Fortune 500 Corporate Layout)
+        # 自定义 PDF 类，固定单页底部页脚，不触发多余空白页
+        class CorporatePDF(FPDF):
+            def footer(self):
+                self.set_y(-14)
+                self.set_draw_color(218, 224, 232)
+                self.set_line_width(0.3)
+                self.line(14, self.get_y(), 196, self.get_y())
+                self.set_font("Helvetica", "", 7.5)
+                self.set_text_color(100, 110, 125)
+                self.cell(0, 6, f"Thank you for choosing {comp_name}  |  69 Foundry Road, Silverdale, Auckland  |  www.magixity.co.nz", align="C")
+
+        # 国际一线企业视觉风格 PDF 生成器（支持自动换行、Logo完整留白、无多余分页）
         def create_corporate_pdf():
-            pdf = FPDF()
+            pdf = CorporatePDF()
             pdf.set_auto_page_break(auto=True, margin=18)
             pdf.add_page()
 
@@ -317,26 +339,26 @@ with tab1:
 
             # 1. 顶部品牌色装饰横条
             pdf.set_fill_color(*NAVY)
-            pdf.rect(0, 0, 210, 5, style="F")
+            pdf.rect(0, 0, 210, 4.5, style="F")
 
-            # 2. 顶部抬头区：左侧 Logo，右侧公司详情与 GST
+            # 2. 顶部抬头区：左侧完整展示方形 Logo（w=35, 预留足够高度不被分割线压住），右侧公司信息
             logo_file = get_logo_path()
-            header_y = 13
+            header_y = 11
             if logo_file and os.path.exists(logo_file):
                 try:
-                    pdf.image(logo_file, x=14, y=header_y, w=48)
+                    pdf.image(logo_file, x=14, y=header_y, w=35)
                 except Exception:
                     pass
             else:
-                pdf.set_xy(14, header_y + 2)
+                pdf.set_xy(14, header_y + 4)
                 pdf.set_font("Helvetica", "B", 20)
                 pdf.set_text_color(*NAVY)
                 pdf.cell(80, 10, "MAGIXITY", ln=False)
 
-            pdf.set_xy(95, header_y)
+            pdf.set_xy(90, header_y + 2)
             pdf.set_font("Helvetica", "B", 12)
             pdf.set_text_color(*NAVY)
-            pdf.cell(101, 6, comp_name, ln=True, align="R")
+            pdf.cell(106, 6, comp_name, ln=True, align="R")
 
             pdf.set_font("Helvetica", "", 8.5)
             pdf.set_text_color(*SLATE)
@@ -348,20 +370,20 @@ with tab1:
             pdf.set_text_color(*NAVY)
             pdf.cell(182, 6, f"GST Registration No: {comp_gst}", ln=True, align="R")
 
-            # 分割线
+            # 抬头分割线放在 y=50 处，彻底避开底部 Logo 边缘
             pdf.set_draw_color(*BORDER_GRAY)
             pdf.set_line_width(0.4)
-            pdf.line(14, 44, 196, 44)
+            pdf.line(14, 50, 196, 50)
 
             # 3. 单据标题与左右双卡片信息区
-            pdf.set_xy(14, 49)
-            pdf.set_font("Helvetica", "B", 18)
+            pdf.set_xy(14, 54)
+            pdf.set_font("Helvetica", "B", 17)
             pdf.set_text_color(*NAVY)
-            pdf.cell(182, 9, doc_type, ln=True, align="L")
+            pdf.cell(182, 8, doc_type, ln=True, align="L")
 
-            card_y = 61
+            card_y = 65
             pdf.set_fill_color(*LIGHT_BG)
-            pdf.rect(14, card_y, 105, 28, style="F")
+            pdf.rect(14, card_y, 105, 27, style="F")
             pdf.set_xy(18, card_y + 3)
             pdf.set_font("Helvetica", "B", 8)
             pdf.set_text_color(*SLATE)
@@ -381,7 +403,7 @@ with tab1:
             pdf.multi_cell(97, 4.2, f"Delivery / Site: {cust_addr}")
 
             pdf.set_fill_color(*LIGHT_BG)
-            pdf.rect(123, card_y, 73, 28, style="F")
+            pdf.rect(123, card_y, 73, 27, style="F")
             pdf.set_xy(127, card_y + 3)
             pdf.set_font("Helvetica", "B", 8)
             pdf.set_text_color(*SLATE)
@@ -398,7 +420,7 @@ with tab1:
             pdf.set_font("Helvetica", "", 9)
             pdf.cell(28, 5.5, "Issue Date:", ln=False)
             pdf.set_font("Helvetica", "B", 9)
-            pdf.cell(37, 5.5, datetime.now().strftime("%d %b %Y"), ln=True, align="R")
+            pdf.cell(37, 5.5, nz_now.strftime("%d %b %Y"), ln=True, align="R")
 
             pdf.set_x(127)
             pdf.set_font("Helvetica", "", 9)
@@ -406,74 +428,85 @@ with tab1:
             pdf.set_font("Helvetica", "B", 9)
             pdf.cell(37, 5.5, "NZD (New Zealand Dollar)", ln=True, align="R")
 
-            # 4. 现代企业风明细表
-            pdf.set_xy(14, 96)
+            # 4. 现代企业风明细表（支持超长描述自动换行）
+            pdf.set_xy(14, 98)
             pdf.set_fill_color(*NAVY)
             pdf.set_text_color(255, 255, 255)
             pdf.set_font("Helvetica", "B", 9)
-            pdf.cell(104, 9, "  ITEM & SPECIFICATION", border=0, fill=True)
-            pdf.cell(18, 9, "QTY", border=0, align="C", fill=True)
-            pdf.cell(28, 9, "UNIT PRICE", border=0, align="R", fill=True)
-            pdf.cell(32, 9, "TOTAL (EXCL.)", border=0, ln=True, align="R", fill=True)
+            pdf.cell(104, 8.5, "  ITEM & SPECIFICATION", border=0, fill=True)
+            pdf.cell(18, 8.5, "QTY", border=0, align="C", fill=True)
+            pdf.cell(28, 8.5, "UNIT PRICE", border=0, align="R", fill=True)
+            pdf.cell(32, 8.5, "TOTAL (EXCL.)", border=0, ln=True, align="R", fill=True)
 
             pdf.set_font("Helvetica", "", 9)
             for idx, item in enumerate(line_items):
+                row_start_y = pdf.get_y()
+                safe_desc = f"{idx + 1}. {item['desc']}".encode("latin-1", "replace").decode("latin-1")
+
+                # 先在临时不可见位置测算换行后的实际行高
+                pdf.set_xy(16, row_start_y + 2)
+                lines = pdf.multi_cell(100, 4.8, safe_desc, split_only=True)
+                row_height = max(8.5, len(lines) * 4.8 + 4)
+
+                # 绘制整行斑马纹背景底色
                 if idx % 2 == 1:
                     pdf.set_fill_color(*LIGHT_BG)
                 else:
                     pdf.set_fill_color(255, 255, 255)
+                pdf.rect(14, row_start_y, 182, row_height, style="F")
 
-                pdf.set_x(14)
+                # 写入自动换行的描述列
+                pdf.set_xy(16, row_start_y + 2)
                 pdf.set_text_color(30, 30, 30)
-                safe_desc = f"  {idx + 1}. {item['desc']}".encode("latin-1", "replace").decode("latin-1")
-                pdf.cell(104, 8.5, safe_desc[:60], border=0, fill=True)
-                pdf.cell(18, 8.5, f"{item['qty']:g}", border=0, align="C", fill=True)
-                pdf.cell(28, 8.5, f"${item['unit']:,.2f}", border=0, align="R", fill=True)
+                pdf.multi_cell(100, 4.8, safe_desc)
+
+                # 写入数量、单价、小计（垂直居中对齐第一行）
+                pdf.set_xy(118, row_start_y + 2)
+                pdf.cell(18, 5, f"{item['qty']:g}", align="C")
+                pdf.cell(28, 5, f"${item['unit']:,.2f}", align="R")
                 pdf.set_font("Helvetica", "B", 9)
-                pdf.cell(32, 8.5, f"${item['total']:,.2f}  ", border=0, ln=True, align="R", fill=True)
+                pdf.cell(32, 5, f"${item['total']:,.2f}  ", align="R")
                 pdf.set_font("Helvetica", "", 9)
 
+                next_y = row_start_y + row_height
                 pdf.set_draw_color(*BORDER_GRAY)
                 pdf.set_line_width(0.2)
-                pdf.line(14, pdf.get_y(), 196, pdf.get_y())
+                pdf.line(14, next_y, 196, next_y)
+                pdf.set_y(next_y)
 
             # 5. 右下角财务汇总与高亮总价块
-            pdf.ln(5)
+            pdf.ln(4)
             sum_x = 118
             pdf.set_x(sum_x)
             pdf.set_font("Helvetica", "", 9.5)
             pdf.set_text_color(*SLATE)
-            pdf.cell(44, 7, "Subtotal (Excl. GST):", align="R")
+            pdf.cell(44, 6.5, "Subtotal (Excl. GST):", align="R")
             pdf.set_text_color(20, 20, 20)
-            pdf.cell(34, 7, f"${net_total:,.2f}  ", ln=True, align="R")
+            pdf.cell(34, 6.5, f"${net_total:,.2f}  ", ln=True, align="R")
 
             pdf.set_x(sum_x)
             pdf.set_text_color(*SLATE)
-            pdf.cell(44, 7, "GST (15%):", align="R")
+            pdf.cell(44, 6.5, "GST (15%):", align="R")
             pdf.set_text_color(20, 20, 20)
-            pdf.cell(34, 7, f"${gst_amt:,.2f}  ", ln=True, align="R")
+            pdf.cell(34, 6.5, f"${gst_amt:,.2f}  ", ln=True, align="R")
 
             pdf.ln(1)
             pdf.set_x(sum_x)
             pdf.set_fill_color(*NAVY)
             pdf.set_text_color(255, 255, 255)
             pdf.set_font("Helvetica", "B", 10.5)
-            pdf.cell(44, 10, "TOTAL (INCL. GST):", align="R", fill=True)
-            pdf.cell(34, 10, f"${grand_total:,.2f}  ", ln=True, align="R", fill=True)
+            pdf.cell(44, 9.5, "TOTAL (INCL. GST):", align="R", fill=True)
+            pdf.cell(34, 9.5, f"${grand_total:,.2f}  ", ln=True, align="R", fill=True)
 
             # 6. 银行收款信息卡片
-            pdf.ln(10)
+            pdf.ln(7)
             bank_y = pdf.get_y()
-            if bank_y > 245:
-                pdf.add_page()
-                bank_y = 20
-
             pdf.set_fill_color(*LIGHT_BG)
-            pdf.rect(14, bank_y, 182, 23, style="F")
+            pdf.rect(14, bank_y, 182, 21, style="F")
             pdf.set_fill_color(*NAVY)
-            pdf.rect(14, bank_y, 2.5, 23, style="F")
+            pdf.rect(14, bank_y, 2.5, 21, style="F")
 
-            pdf.set_xy(20, bank_y + 2.5)
+            pdf.set_xy(20, bank_y + 2)
             pdf.set_font("Helvetica", "B", 8.5)
             pdf.set_text_color(*NAVY)
             pdf.cell(170, 4.5, "REMITTANCE & BANK TRANSFER DETAILS", ln=True)
@@ -481,15 +514,15 @@ with tab1:
             pdf.set_x(20)
             pdf.set_font("Helvetica", "", 9)
             pdf.set_text_color(40, 40, 40)
-            pdf.cell(170, 5, f"Bank: {bank_name}   |   Account Name: {bank_acc_name}", ln=True)
+            pdf.cell(170, 4.8, f"Bank: {bank_name}   |   Account Name: {bank_acc_name}", ln=True)
 
             pdf.set_x(20)
             pdf.set_font("Helvetica", "B", 9.5)
             pdf.set_text_color(20, 20, 20)
-            pdf.cell(170, 5.5, f"Account Number: {bank_acc_num}     |     Payment Reference: {doc_number} ({cust_name})", ln=True)
+            pdf.cell(170, 5, f"Account Number: {bank_acc_num}     |     Payment Reference: {doc_number} ({cust_name})", ln=True)
 
-            # 7. 付款条款与页脚
-            pdf.ln(5)
+            # 7. 付款条款
+            pdf.ln(4)
             pdf.set_x(14)
             pdf.set_font("Helvetica", "I", 8.5)
             pdf.set_text_color(*SLATE)
@@ -497,18 +530,11 @@ with tab1:
                 terms_text = f"Terms & Conditions: 100% full payment (${deposit_amt:,.2f} NZD incl. GST) is required to lock in the order and schedule freight dispatch. Upon payment, this document serves as a valid Tax Invoice for New Zealand GST purposes."
             else:
                 terms_text = f"Terms & Conditions: A 50% deposit (${deposit_amt:,.2f} NZD incl. GST) is required to lock in the order. Remaining 50% balance payable prior to dispatch/delivery. This document serves as a valid Tax Invoice for New Zealand GST purposes."
-            pdf.multi_cell(182, 4.5, terms_text)
-
-            pdf.set_y(-15)
-            pdf.set_draw_color(*BORDER_GRAY)
-            pdf.line(14, pdf.get_y(), 196, pdf.get_y())
-            pdf.set_font("Helvetica", "", 7.5)
-            pdf.set_text_color(*SLATE)
-            pdf.cell(182, 6, f"Thank you for choosing {comp_name}  |  69 Foundry Road, Silverdale, Auckland  |  www.magixity.co.nz", align="C")
+            pdf.multi_cell(182, 4.2, terms_text)
 
             return bytes(pdf.output())
 
-        today_str = datetime.now().strftime("%Y-%m-%d")
+        today_str = nz_now.strftime("%Y-%m-%d")
         xero_rows = []
         for item in line_items:
             xero_rows.append({
@@ -568,6 +594,6 @@ with tab5:
     <li><strong>6m x 3m Standard Cabin:</strong> {st.session_state.inventory.iloc[1]['现货数量 In Stock']} In Stock (Next Container ETA: {st.session_state.inventory.iloc[1]['预计到港 ETA']})</li>
     <li><strong>6m x 4m Standard Cabin:</strong> {st.session_state.inventory.iloc[2]['现货数量 In Stock']} In Stock</li>
   </ul>
-  <p style="font-size: 12px; color: #666;">Last Updated: {datetime.now().strftime('%Y-%m-%d %H:%M')} NZT</p>
+  <p style="font-size: 12px; color: #666;">Last Updated: {nz_now.strftime('%Y-%m-%d %H:%M')} NZT</p>
 </div>"""
     st.code(embed_html, language="html")
