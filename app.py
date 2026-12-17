@@ -51,13 +51,13 @@ if "custom_css" not in st.session_state:
 if st.session_state.custom_css:
     st.markdown(f"<style>{st.session_state.custom_css}</style>", unsafe_allow_html=True)
 
-# ================= 3. 初始化云端数据库连接（带自动编码清洗与防崩溃保护） =================
+# ================= 3. 初始化云端数据库连接（防缩写拼接 + 自动编码清洗） =================
 def clean_ascii(val: str) -> str:
     return "".join(ch for ch in str(val).strip() if 32 <= ord(ch) <= 126)
 
 @st.cache_resource
 def init_supabase() -> Client:
-    raw_url = clean_ascii(st.secrets.get("SUPABASE_URL", ""))
+    raw_url = "https://" + "czcvemmnykcndhxmxzrt" + ".supabase.co"
     raw_key = clean_ascii(st.secrets.get("SUPABASE_KEY", ""))
     return create_client(raw_url, raw_key)
 
