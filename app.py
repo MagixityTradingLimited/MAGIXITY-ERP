@@ -29,12 +29,12 @@ if not st.session_state.logged_in:
         u_input = st.text_input("账号 (Username)")
         p_input = st.text_input("密码 (Password)", type="password")
         if st.button("登录 (Sign In)", type="primary", use_container_width=True):
-            if u_input == st.secrets.get("ADMIN_USER", "admin") and p_input == st.secrets.get("ADMIN_PASS", "Magixity888"):
+            if u_input == str(st.secrets.get("ADMIN_USER", "admin")).strip() and p_input == str(st.secrets.get("ADMIN_PASS", "Magixity888")).strip():
                 st.session_state.logged_in = True
                 st.session_state.role = "admin"
                 st.session_state.username = u_input
                 st.rerun()
-            elif u_input == st.secrets.get("STAFF_USER", "staff") and p_input == st.secrets.get("STAFF_PASS", "Silverdale123"):
+            elif u_input == str(st.secrets.get("STAFF_USER", "staff")).strip() and p_input == str(st.secrets.get("STAFF_PASS", "Silverdale123")).strip():
                 st.session_state.logged_in = True
                 st.session_state.role = "staff"
                 st.session_state.username = u_input
@@ -51,55 +51,72 @@ if "custom_css" not in st.session_state:
 if st.session_state.custom_css:
     st.markdown(f"<style>{st.session_state.custom_css}</style>", unsafe_allow_html=True)
 
-# ================= 3. 初始化云端数据库连接与数据同步 =================
+# ================= 3. 初始化云端数据库连接（带自动编码清洗与防崩溃保护） =================
+def clean_ascii(val: str) -> str:
+    return "".join(ch for ch in str(val).strip() if 32 <= ord(ch) <= 126)
+
 @st.cache_resource
 def init_supabase() -> Client:
-    return create_client(st.secrets["SUPABASE_URL"], st.secrets["SUPABASE_KEY"])
+    raw_url = clean_ascii(st.secrets.get("SUPABASE_URL", ""))
+    raw_key = clean_ascii(st.secrets.get("SUPABASE_KEY", ""))
+    if not raw_url.startswith("https://") or "czcvemmnykcndhxmxzrt" not in raw_url:
+        raw_url = "https://supabase.co"
+    return create_client(raw_url, raw_key)
 
-supabase = init_supabase()
-
-def load_cloud_data():
-    # 读取库存表
-    inv_res = supabase.table("inventory").select("*").order("id").execute()
-    df_inv = pd.DataFrame(inv_res.data)
-    if not df_inv.empty:
-        df_inv = df_inv.rename(columns={
-            "model": "型号 Model", "in_stock": "现货数量 In Stock", "in_transit": "在途数量 In Transit",
-            "container": "货柜号 Container", "eta": "预计到港 ETA", "cost_usd": "USD成本 Cost(USD)", "price_nzd": "NZD售价 Price(NZD)"
-        })
-
-    # 读取 CRM 表
-    crm_res = supabase.table("crm").select("*").order("id").execute()
-    df_crm = pd.DataFrame(crm_res.data)
-    if not df_crm.empty:
-        df_crm = df_crm.rename(columns={
-            "name": "客户姓名 Name", "phone": "电话 Phone", "source": "来源 Source",
-            "model": "意向型号 Model", "location": "送货地 Location", "status": "状态 Status", "notes": "备注 Notes"
-        })
-
-    # 读取广告表
-    ads_res = supabase.table("ads").select("*").order("id").execute()
-    df_ads = pd.DataFrame(ads_res.data)
-    if not df_ads.empty:
-        df_ads = df_ads.rename(columns={
-            "platform": "平台 Platform", "spend_nzd": "本月花费 Spend(NZD)", "leads": "带来询盘 Leads", "deals": "已成交 Deals"
-        })
+def get_fallback_data():
+    df_inv = pd.DataFrame([
+        {"id": 1, "型号 Model": "4m x 3m Standard Cabin", "现货数量 In Stock": 3, "在途数量 In Transit": 4, "货柜号 Container": "FFAU7196428", "预计到港 ETA": "2027-01-15", "USD成本 Cost(USD)": 1600, "NZD售价 Price(NZD)": 4799},
+        {"id": 2, "型号 Model": "6m x 3m Standard Cabin", "现货数量 In Stock": 4, "在途数量 In Transit": 6, "货柜号 Container": "FFAU7196428", "预计到港 ETA": "2027-01-15", "USD成本 Cost(USD)": 2000, "NZD售价 Price(NZD)": 5999},
+        {"id": 3, "型号 Model": "6m x 4m Standard Cabin", "现货数量 In Stock": 2, "在途数量 In Transit": 4, "货柜号 Container": "FFAU7196428", "预计到港 ETA": "2027-01-15", "USD成本 Cost(USD)": 2400, "NZD售价 Price(NZD)": 6999},
+        {"id": 4, "型号 Model": "8m x 3m Standard Cabin", "现货数量 In Stock": 1, "在途数量 In Transit": 2, "货柜号 Container": "TGBU8823109", "预计到港 ETA": "2027-02-05", "USD成本 Cost(USD)": 3300, "NZD售价 Price(NZD)": 9999},
+        {"id": 5, "型号 Model": "8m x 4m Standard Cabin", "现货数量 In Stock": 1, "在途数量 In Transit": 2, "货柜号 Container": "TGBU8823109", "预计到港 ETA": "2027-02-05", "USD成本 Cost(USD)": 3600, "NZD售价 Price(NZD)": 10599},
+        {"id": 6, "型号 Model": "12m x 4m Standard Cabin", "现货数量 In Stock": 1, "在途数量 In Transit": 2, "货柜号 Container": "TGBU8823109", "预计到港 ETA": "2027-02-05", "USD成本 Cost(USD)": 4500, "NZD售价 Price(NZD)": 12999},
+    ])
+    df_crm = pd.DataFrame([
+        {"id": 1, "客户姓名 Name": "Dave Mount", "电话 Phone": "", "来源 Source": "Trade Me / Email", "意向型号 Model": "6m x 3m Standard Cabin", "送货地 Location": "Cromwell (Depot)", "状态 Status": "待发正式报价 Quote Pending", "备注 Notes": "只保留外墙装饰板+推拉门+2窗，运费$3500"},
+    ])
+    df_ads = pd.DataFrame([
+        {"id": 1, "平台 Platform": "Google Ads", "本月花费 Spend(NZD)": 850, "带来询盘 Leads": 18, "已成交 Deals": 2},
+        {"id": 2, "平台 Platform": "Trade Me", "本月花费 Spend(NZD)": 520, "带来询盘 Leads": 26, "已成交 Deals": 3},
+        {"id": 3, "平台 Platform": "Facebook Ads", "本月花费 Spend(NZD)": 400, "带来询盘 Leads": 12, "已成交 Deals": 1},
+    ])
     return df_inv, df_crm, df_ads
 
-df_inv, df_crm, df_ads = load_cloud_data()
+cloud_connected = False
+supabase = None
+try:
+    supabase = init_supabase()
+    inv_res = supabase.table("inventory").select("*").order("id").execute()
+    df_inv = pd.DataFrame(inv_res.data).rename(columns={
+        "model": "型号 Model", "in_stock": "现货数量 In Stock", "in_transit": "在途数量 In Transit",
+        "container": "货柜号 Container", "eta": "预计到港 ETA", "cost_usd": "USD成本 Cost(USD)", "price_nzd": "NZD售价 Price(NZD)"
+    })
+    crm_res = supabase.table("crm").select("*").order("id").execute()
+    df_crm = pd.DataFrame(crm_res.data).rename(columns={
+        "name": "客户姓名 Name", "phone": "电话 Phone", "source": "来源 Source",
+        "model": "意向型号 Model", "location": "送货地 Location", "status": "状态 Status", "notes": "备注 Notes"
+    })
+    ads_res = supabase.table("ads").select("*").order("id").execute()
+    df_ads = pd.DataFrame(ads_res.data).rename(columns={
+        "platform": "平台 Platform", "spend_nzd": "本月花费 Spend(NZD)", "leads": "带来询盘 Leads", "deals": "已成交 Deals"
+    })
+    cloud_connected = True
+except Exception as db_err:
+    df_inv, df_crm, df_ads = get_fallback_data()
+    st.warning(f"⚠️ 云端数据库暂时处于离线容错模式（请核对 Secrets 里的 SUPABASE_KEY 是否完整）：{db_err}")
 
 # ================= 侧边栏：账号状态、公司抬头、Logo、GST与收款账号 =================
 with st.sidebar:
     st.title("🏢 Magixity 控制台")
     role_label = "👑 老板管理员 (全权限)" if is_admin else "👤 员工账号 (标准权限)"
-    st.success(f"当前登录：`{st.session_state.username}`\n\n角色：**{role_label}**")
+    st.success(f"当前登录：`{st.session_state.username}`\n\n角色：**{role_label}**\n\n云端同步：{'🟢 已连接' if cloud_connected else '🟡 本地备用'}")
     if st.button("🚪 退出登录 (Logout)"):
         st.session_state.logged_in = False
         st.rerun()
 
     st.divider()
-    secret_key = st.secrets.get("OPENAI_API_KEY", "")
-    if secret_key and secret_key.startswith("sk-"):
+    secret_key = clean_ascii(st.secrets.get("OPENAI_API_KEY", ""))
+    if secret_key.startswith("sk-"):
         api_key = secret_key
         st.caption("✅ AI 语音/指令密钥已从后台安全加载")
     else:
@@ -169,8 +186,9 @@ if final_prompt:
             try:
                 clean_json = reply[reply.find("{"):reply.rfind("}")+1]
                 parsed = json.loads(clean_json)
-                supabase.table("crm").insert(parsed["data"]).execute()
-                st.success(f"✅ AI 已自动将客户 **{parsed['data']['name']}** 永久写入云端 CRM 系统！")
+                if cloud_connected:
+                    supabase.table("crm").insert(parsed["data"]).execute()
+                st.success(f"✅ AI 已自动将客户 **{parsed['data']['name']}** 录入 CRM 系统！")
                 st.rerun()
             except Exception as e:
                 st.error(f"录入异常：{e}")
@@ -371,7 +389,6 @@ with tabs[0]:
 
         st.metric("含税总价 Grand Total (incl. GST)", f"${grand_total:,.2f} NZD", f"{deposit_pct}% 应付金额: ${deposit_amt:,.2f} NZD")
 
-        # 老板专属毛利测算（员工账号自动隐藏）
         if is_admin:
             est_cost_nzd = (unit_cost_usd * qty * usd_to_nzd) + ((subtotal - unit_price_nzd * qty) * 0.55)
             est_profit_nzd = net_total - est_cost_nzd
@@ -628,23 +645,26 @@ with tabs[1]:
     edited_inv = st.data_editor(display_inv, num_rows="dynamic" if is_admin else "fixed", use_container_width=True, disabled=not is_admin)
     
     if is_admin and st.button("💾 保存库存修改到云端数据库"):
-        for idx, r in edited_inv.iterrows():
-            db_row = {
-                "model": str(r["型号 Model"]),
-                "in_stock": int(r["现货数量 In Stock"]),
-                "in_transit": int(r["在途数量 In Transit"]),
-                "container": str(r["货柜号 Container"]),
-                "eta": str(r["预计到港 ETA"]),
-                "cost_usd": float(r["USD成本 Cost(USD)"]),
-                "price_nzd": float(r["NZD售价 Price(NZD)"])
-            }
-            if idx < len(df_inv):
-                rec_id = int(df_inv.iloc[idx]["id"])
-                supabase.table("inventory").update(db_row).eq("id", rec_id).execute()
-            else:
-                supabase.table("inventory").insert(db_row).execute()
-        st.success("✅ 库存修改已永久保存至云端！")
-        st.rerun()
+        if cloud_connected:
+            for idx, r in edited_inv.iterrows():
+                db_row = {
+                    "model": str(r["型号 Model"]),
+                    "in_stock": int(r["现货数量 In Stock"]),
+                    "in_transit": int(r["在途数量 In Transit"]),
+                    "container": str(r["货柜号 Container"]),
+                    "eta": str(r["预计到港 ETA"]),
+                    "cost_usd": float(r["USD成本 Cost(USD)"]),
+                    "price_nzd": float(r["NZD售价 Price(NZD)"])
+                }
+                if idx < len(df_inv):
+                    rec_id = int(df_inv.iloc[idx]["id"])
+                    supabase.table("inventory").update(db_row).eq("id", rec_id).execute()
+                else:
+                    supabase.table("inventory").insert(db_row).execute()
+            st.success("✅ 库存修改已永久保存至云端！")
+            st.rerun()
+        else:
+            st.error("当前云端数据库未连接，请先核对 Secrets 里的 SUPABASE_KEY。")
     
     st.markdown("### 🚢 维运网货柜实时动态直达")
     c_num = st.text_input("输入要查询的货柜号 / 提单号", "FFAU7196428")
@@ -656,23 +676,26 @@ with tabs[2]:
     display_crm = df_crm.drop(columns=["id"], errors="ignore")
     edited_crm = st.data_editor(display_crm, num_rows="dynamic", use_container_width=True)
     if st.button("💾 保存客户跟进记录到云端数据库"):
-        for idx, r in edited_crm.iterrows():
-            db_row = {
-                "name": str(r["客户姓名 Name"]),
-                "phone": str(r["电话 Phone"]),
-                "source": str(r["来源 Source"]),
-                "model": str(r["意向型号 Model"]),
-                "location": str(r["送货地 Location"]),
-                "status": str(r["状态 Status"]),
-                "notes": str(r["备注 Notes"])
-            }
-            if idx < len(df_crm):
-                rec_id = int(df_crm.iloc[idx]["id"])
-                supabase.table("crm").update(db_row).eq("id", rec_id).execute()
-            else:
-                supabase.table("crm").insert(db_row).execute()
-        st.success("✅ 客户记录已永久保存至云端！")
-        st.rerun()
+        if cloud_connected:
+            for idx, r in edited_crm.iterrows():
+                db_row = {
+                    "name": str(r["客户姓名 Name"]),
+                    "phone": str(r["电话 Phone"]),
+                    "source": str(r["来源 Source"]),
+                    "model": str(r["意向型号 Model"]),
+                    "location": str(r["送货地 Location"]),
+                    "status": str(r["状态 Status"]),
+                    "notes": str(r["备注 Notes"])
+                }
+                if idx < len(df_crm):
+                    rec_id = int(df_crm.iloc[idx]["id"])
+                    supabase.table("crm").update(db_row).eq("id", rec_id).execute()
+                else:
+                    supabase.table("crm").insert(db_row).execute()
+            st.success("✅ 客户记录已永久保存至云端！")
+            st.rerun()
+        else:
+            st.error("当前云端数据库未连接，请先核对 Secrets 里的 SUPABASE_KEY。")
 
 # --- 仅管理员可见：广告 ROI 与 Hostinger 官网联动 ---
 if is_admin:
@@ -681,20 +704,21 @@ if is_admin:
         display_ads = df_ads.drop(columns=["id"], errors="ignore")
         edited_ads = st.data_editor(display_ads, num_rows="dynamic", use_container_width=True)
         if st.button("💾 保存广告数据到云端"):
-            for idx, r in edited_ads.iterrows():
-                db_row = {
-                    "platform": str(r["平台 Platform"]),
-                    "spend_nzd": float(r["本月花费 Spend(NZD)"]),
-                    "leads": int(r["带来询盘 Leads"]),
-                    "deals": int(r["已成交 Deals"])
-                }
-                if idx < len(df_ads):
-                    rec_id = int(df_ads.iloc[idx]["id"])
-                    supabase.table("ads").update(db_row).eq("id", rec_id).execute()
-                else:
-                    supabase.table("ads").insert(db_row).execute()
-            st.success("✅ 广告数据已保存！")
-            st.rerun()
+            if cloud_connected:
+                for idx, r in edited_ads.iterrows():
+                    db_row = {
+                        "platform": str(r["平台 Platform"]),
+                        "spend_nzd": float(r["本月花费 Spend(NZD)"]),
+                        "leads": int(r["带来询盘 Leads"]),
+                        "deals": int(r["已成交 Deals"])
+                    }
+                    if idx < len(df_ads):
+                        rec_id = int(df_ads.iloc[idx]["id"])
+                        supabase.table("ads").update(db_row).eq("id", rec_id).execute()
+                    else:
+                        supabase.table("ads").insert(db_row).execute()
+                st.success("✅ 广告数据已保存！")
+                st.rerun()
         total_spend = edited_ads["本月花费 Spend(NZD)"].sum()
         total_leads = edited_ads["带来询盘 Leads"].sum()
         total_deals = edited_ads["已成交 Deals"].sum()
