@@ -1,6 +1,8 @@
 import streamlit as st
 import pandas as pd
 import json
+import tempfile
+import os
 from datetime import datetime
 from fpdf import FPDF
 from openai import OpenAI
@@ -32,7 +34,7 @@ if "ads" not in st.session_state:
         {"平台 Platform": "Facebook Ads", "本月花费 Spend(NZD)": 400, "带来询盘 Leads": 12, "已成交 Deals": 1},
     ])
 
-# ================= 侧边栏：设置与三币种汇率 =================
+# ================= 侧边栏：公司抬头、Logo、GST与收款账号 =================
 with st.sidebar:
     st.title("🏢 Magixity 控制台")
     api_key = st.text_input("🔑 输入 OpenAI API Key (开启AI语音/指令)", type="password")
@@ -45,10 +47,18 @@ with st.sidebar:
     st.info(f"当前换算：**1 NZD ≈ {nzd_to_cny} CNY**")
     
     st.divider()
-    st.caption("公司信息 (用于PDF报价单)")
-    comp_name = st.text_input("公司名称", "Magixity Trading Limited")
-    comp_addr = st.text_input("公司地址", "69 Foundry Road, Silverdale, Auckland")
-    comp_phone = st.text_input("联系电话", "022 038 0120")
+    st.subheader("🧾 正式发票/报价单抬头信息")
+    uploaded_logo = st.file_uploader("临时替换 Logo (默认自动使用仓库 LOGO.jpg)", type=["png", "jpg", "jpeg"])
+    comp_name = st.text_input("公司名称 (Company Name)", "MAGIXITY TRADING LIMITED")
+    comp_addr = st.text_input("公司地址 (Address)", "69 Foundry Road, Silverdale, Auckland 0932")
+    comp_phone = st.text_input("联系电话 (Phone)", "+64 22 038 0120")
+    comp_email = st.text_input("公司邮箱 (Email)", "info@magixity.co.nz")
+    comp_gst = st.text_input("GST 税号 (GST Number)", "141-838-644")
+    
+    st.markdown("**🏦 银行收款账号 (印在单据底部)**")
+    bank_name = st.text_input("开户银行 (Bank)", "ANZ Bank New Zealand")
+    bank_acc_name = st.text_input("账户名称 (Account Name)", "Magixity Trading Limited")
+    bank_acc_num = st.text_input("银行账号 (Account Number)", "06-0000-0000000-00")
 
 # ================= 顶部：中英文语音 & 文字 AI 指挥官 =================
 st.header("🎙️ AI 智能指挥官 (支持中英文语音或文字直接执行)")
@@ -102,21 +112,28 @@ st.divider()
 
 # ================= 主功能区：五大核心模块标签页 =================
 tab1, tab2, tab3, tab4, tab5 = st.tabs([
-    "📄 英文PDF报价 & Xero导出", 
+    "📄 正式税务发票/报价 & Xero导出", 
     "📦 合同库存 & 维运网船期", 
     "👥 客户跟进 (CRM)", 
     "📊 广告投放 ROI", 
     "🌐 Hostinger 官网联动"
 ])
 
-# --- 模块 1：英文 PDF 报价单 + Xero CSV + 全套Excel价格表 ---
+# --- 模块 1：正式税务发票/报价单 + Xero CSV + 国际企业级PDF排版 ---
 with tab1:
-    st.subheader("一键生成正规英文 PDF 报价单 & Xero 导入表")
-    c1, c2 = st.columns([1.2, 1])
+    st.subheader("一键生成国际商务风 PDF 税务发票/报价单 & Xero 导入表")
+    c1, c2 = st.columns([1.25, 1])
     
     with c1:
-        st.markdown("#### 1. 客户与基础箱房 (Standard Cabins)")
+        st.markdown("#### 1. 单据类型与客户信息")
+        col_doc1, col_doc2 = st.columns(2)
+        with col_doc1:
+            doc_type = st.selectbox("单据抬头类型 (Document Type)", ["TAX INVOICE / QUOTE", "TAX INVOICE", "FORMAL QUOTATION"])
+        with col_doc2:
+            doc_number = st.text_input("单据编号 (Invoice / Quote No.)", f"INV-{datetime.now().strftime('%Y%m%d')}-01")
+
         cust_name = st.text_input("客户名称 (Customer Name)", "Dave Mount")
+        cust_email = st.text_input("客户邮箱/电话 (Customer Contact - 选填)", "")
         cust_addr = st.text_input("送货地址 (Delivery Address)", "Cromwell, Central Otago (Mainfreight Depot)")
         
         col_m, col_q = st.columns([3, 1])
@@ -125,7 +142,6 @@ with tab1:
         with col_q:
             qty = st.number_input("数量 (Qty)", min_value=1, value=1)
 
-        # 提取尺寸前缀用于自动匹配安装费和屋顶价格
         size_prefix = selected_model.split(" Standard")[0]
 
         st.markdown("#### 2. 玻璃幕墙升级 (Curtain Wall Options)")
@@ -150,14 +166,30 @@ with tab1:
         with col_d3:
             qty_sliding_door = st.number_input("推拉门 Sliding ($1,499)", min_value=0, value=0)
 
-        st.markdown("#### 4. 内外装饰板与地板 (Per Square Metre)")
-        col_l1, col_l2 = st.columns(2)
-        with col_l1:
-            sqm_ceiling = st.number_input("天花装饰板 Interior Ceiling ($30/m²)", min_value=0.0, value=0.0, step=1.0)
+        st.markdown("#### 4. 内外装饰板与地板 (按平米计价 + 颜色选择)")
+        col_iw1, col_iw2 = st.columns([1, 1.3])
+        with col_iw1:
             sqm_int_wall = st.number_input("内墙装饰板 Interior Wall ($30/m²)", min_value=0.0, value=0.0, step=1.0)
-        with col_l2:
+        with col_iw2:
+            color_int_wall = st.selectbox("内墙板颜色 (Interior Wall Colour)", ["White (白色)", "Yellow (黄色)", "Blue (蓝色)"])
+
+        col_ew1, col_ew2 = st.columns([1, 1.3])
+        with col_ew1:
             sqm_ext_wall = st.number_input("外墙装饰板 Exterior Wall ($30/m²)", min_value=0.0, value=0.0, step=1.0)
+        with col_ew2:
+            color_ext_wall = st.selectbox("外墙板颜色 (Exterior Wall Colour)", ["Light Grey Brick Pattern (浅灰砖纹)", "Oak Woodgrain (Oak木纹)", "Black & White Marble Pattern (黑白大理石斑点)"])
+
+        col_cl1, col_cl2 = st.columns([1, 1.3])
+        with col_cl1:
+            sqm_ceiling = st.number_input("升级天花板 Ceiling Lining ($30/m²)", min_value=0.0, value=0.0, step=1.0)
+        with col_cl2:
+            color_ceiling = st.selectbox("天花板颜色 (Ceiling Colour)", ["Gloss White (亮白)"])
+
+        col_fl1, col_fl2 = st.columns([1, 1.3])
+        with col_fl1:
             sqm_spc = st.number_input("石塑地板 SPC Flooring ($35/m²)", min_value=0.0, value=0.0, step=1.0)
+        with col_fl2:
+            color_spc = st.selectbox("地板颜色 (SPC Flooring Colour)", ["Light Grey Woodgrain (浅灰木纹)", "Oak Woodgrain (Oak木纹)"])
 
         st.markdown("#### 5. 屋顶升级与安装水电服务 (Roofing & Services)")
         single_slope_prices = {"4m x 3m": 2499, "6m x 3m": 2999, "6m x 4m": 3499, "8m x 3m": 5499, "8m x 4m": 6499, "12m x 4m": 0}
@@ -183,7 +215,7 @@ with tab1:
         st.markdown("#### 6. 运费、自定义项与折扣")
         col_c1, col_c2 = st.columns([2, 1])
         with col_c1:
-            custom_item_name = st.text_input("自定义附加项名称 (如: 2x Double Glazed Windows)", "")
+            custom_item_name = st.text_input("自定义附加项名称 (如: 2x Double-Glazed Sliding Windows)", "")
         with col_c2:
             custom_item_price = st.number_input("自定义项不含税金额 (NZD)", value=0.0, step=10.0)
 
@@ -193,13 +225,17 @@ with tab1:
         with col_d_pct:
             discount_pct = st.slider("整单折扣比例 Discount (%)", 0, 20, 0)
         with col_dep:
-            deposit_pct = st.radio("锁单定金比例", [50, 100], index=0, horizontal=True)
+            deposit_pct = st.radio("锁单定金比例", [50, 100], index=1, horizontal=True)
 
     with c2:
-        # 自动汇总所有明细行（用于展示、PDF和Xero CSV）
         row_info = st.session_state.inventory[st.session_state.inventory["型号 Model"] == selected_model].iloc[0]
         unit_price_nzd = float(row_info["NZD售价 Price(NZD)"])
         unit_cost_usd = float(row_info["USD成本 Cost(USD)"])
+
+        en_int_wall = color_int_wall.split(" (")[0]
+        en_ext_wall = color_ext_wall.split(" (")[0]
+        en_ceiling = color_ceiling.split(" (")[0]
+        en_spc = color_spc.split(" (")[0]
 
         line_items = [
             {"desc": f"{selected_model} (Standard Flat Roof)", "qty": qty, "unit": unit_price_nzd, "total": unit_price_nzd * qty}
@@ -212,14 +248,14 @@ with tab1:
             line_items.append({"desc": "Glass Door - Double Opening", "qty": qty_double_door, "unit": 1499, "total": 1499 * qty_double_door})
         if qty_sliding_door > 0:
             line_items.append({"desc": "Glass Door - Sliding Door", "qty": qty_sliding_door, "unit": 1499, "total": 1499 * qty_sliding_door})
-        if sqm_ceiling > 0:
-            line_items.append({"desc": f"Interior Ceiling Lining ({sqm_ceiling} sqm)", "qty": sqm_ceiling, "unit": 30, "total": 30 * sqm_ceiling})
         if sqm_int_wall > 0:
-            line_items.append({"desc": f"Interior Wall Lining / Wainscoting ({sqm_int_wall} sqm)", "qty": sqm_int_wall, "unit": 30, "total": 30 * sqm_int_wall})
+            line_items.append({"desc": f"Interior Wall Lining - {en_int_wall} ({sqm_int_wall:g} sqm)", "qty": sqm_int_wall, "unit": 30, "total": 30 * sqm_int_wall})
         if sqm_ext_wall > 0:
-            line_items.append({"desc": f"Exterior Wall Lining / Wainscoting ({sqm_ext_wall} sqm)", "qty": sqm_ext_wall, "unit": 30, "total": 30 * sqm_ext_wall})
+            line_items.append({"desc": f"Exterior Wall Lining - {en_ext_wall} ({sqm_ext_wall:g} sqm)", "qty": sqm_ext_wall, "unit": 30, "total": 30 * sqm_ext_wall})
+        if sqm_ceiling > 0:
+            line_items.append({"desc": f"Interior Ceiling Lining - {en_ceiling} ({sqm_ceiling:g} sqm)", "qty": sqm_ceiling, "unit": 30, "total": 30 * sqm_ceiling})
         if sqm_spc > 0:
-            line_items.append({"desc": f"SPC Flooring Upgrade ({sqm_spc} sqm)", "qty": sqm_spc, "unit": 35, "total": 35 * sqm_spc})
+            line_items.append({"desc": f"SPC Flooring - {en_spc} ({sqm_spc:g} sqm)", "qty": sqm_spc, "unit": 35, "total": 35 * sqm_spc})
         if roof_price > 0:
             line_items.append({"desc": selected_roof.split(" - +$")[0], "qty": 1, "unit": roof_price, "total": roof_price})
         if add_install:
@@ -248,68 +284,236 @@ with tab1:
         est_profit_nzd = net_total - est_cost_nzd
         margin_pct = (est_profit_nzd / net_total) * 100 if net_total > 0 else 0
 
-        st.metric("含税总价 Grand Total (incl. GST)", f"${grand_total:,.2f} NZD", f"{deposit_pct}% 锁单定金: ${deposit_amt:,.2f} NZD")
+        st.metric("含税总价 Grand Total (incl. GST)", f"${grand_total:,.2f} NZD", f"{deposit_pct}% 应付金额: ${deposit_amt:,.2f} NZD")
         st.success(f"🔒 **老板内部利润预估**：不含税实收 `${net_total:,.2f}` | 预估成本 `${est_cost_nzd:,.2f}` | **预计毛利 `${est_profit_nzd:,.2f} NZD` ({margin_pct:.1f}%)**")
 
-        # 实时明细预览表
-        st.markdown("**📋 当前报价明细预览 (不含税 NZD)：**")
+        st.markdown("**📋 当前单据明细预览 (不含税 NZD)：**")
         preview_df = pd.DataFrame([{"项目 Description": i["desc"], "数量 Qty": i["qty"], "金额 Amount": f"${i['total']:,.2f}"} for i in line_items])
         st.dataframe(preview_df, use_container_width=True, hide_index=True)
 
-        # 生成 PDF 函数
-        def create_pdf():
+        # 获取 Logo 路径（精准匹配仓库根目录 LOGO.jpg 及常见变体）
+        def get_logo_path():
+            if uploaded_logo is not None:
+                ext = uploaded_logo.name.split(".")[-1]
+                tmp = tempfile.NamedTemporaryFile(delete=False, suffix=f".{ext}")
+                tmp.write(uploaded_logo.getvalue())
+                tmp.close()
+                return tmp.name
+            for local_name in ["LOGO.jpg", "LOGO.png", "logo.jpg", "logo.png", "Logo.jpg", "Logo.png"]:
+                if os.path.exists(local_name):
+                    return local_name
+            return None
+
+        # 国际一线企业视觉风格 PDF 生成器 (Fortune 500 Corporate Layout)
+        def create_corporate_pdf():
             pdf = FPDF()
+            pdf.set_auto_page_break(auto=True, margin=18)
             pdf.add_page()
-            pdf.set_font("Arial", "B", 16)
-            pdf.cell(0, 10, comp_name, ln=True)
-            pdf.set_font("Arial", "", 10)
-            pdf.cell(0, 6, f"{comp_addr} | Phone: {comp_phone}", ln=True)
-            pdf.ln(5)
-            pdf.set_font("Arial", "B", 14)
-            pdf.cell(0, 10, f"QUOTATION - {datetime.now().strftime('%Y%m%d')}", ln=True)
-            pdf.set_font("Arial", "", 11)
-            pdf.cell(0, 7, f"Customer: {cust_name}", ln=True)
-            pdf.cell(0, 7, f"Delivery Site: {cust_addr}", ln=True)
-            pdf.ln(5)
-            
-            pdf.set_font("Arial", "B", 10)
-            pdf.cell(125, 8, "Description", border=1)
-            pdf.cell(20, 8, "Qty", border=1, align="C")
-            pdf.cell(45, 8, "Amount (NZD)", border=1, ln=True, align="R")
-            
-            pdf.set_font("Arial", "", 10)
-            for idx, item in enumerate(line_items, 1):
-                safe_desc = f"{idx}. {item['desc']}".encode("latin-1", "replace").decode("latin-1")
-                pdf.cell(125, 8, safe_desc[:62], border=1)
-                pdf.cell(20, 8, f"{item['qty']:g}", border=1, align="C")
-                pdf.cell(45, 8, f"${item['total']:,.2f}", border=1, ln=True, align="R")
-            
-            pdf.ln(4)
-            pdf.cell(145, 8, "Subtotal (Excl. GST):", align="R")
-            pdf.cell(45, 8, f"${net_total:,.2f}", ln=True, align="R")
-            pdf.cell(145, 8, "GST (15%):", align="R")
-            pdf.cell(45, 8, f"${gst_amt:,.2f}", ln=True, align="R")
-            pdf.set_font("Arial", "B", 12)
-            pdf.cell(145, 10, "Total Amount (NZD Incl. GST):", align="R")
-            pdf.cell(45, 10, f"${grand_total:,.2f}", ln=True, align="R")
-            
-            pdf.ln(6)
-            pdf.set_font("Arial", "I", 10)
-            if deposit_pct == 100:
-                terms_text = f"Terms: 100% deposit (${deposit_amt:,.2f} NZD) is required to lock in the order and arrange freight dispatch."
+
+            NAVY = (27, 54, 93)
+            SLATE = (90, 100, 115)
+            LIGHT_BG = (245, 247, 250)
+            BORDER_GRAY = (218, 224, 232)
+
+            # 1. 顶部品牌色装饰横条
+            pdf.set_fill_color(*NAVY)
+            pdf.rect(0, 0, 210, 5, style="F")
+
+            # 2. 顶部抬头区：左侧 Logo，右侧公司详情与 GST
+            logo_file = get_logo_path()
+            header_y = 13
+            if logo_file and os.path.exists(logo_file):
+                try:
+                    pdf.image(logo_file, x=14, y=header_y, w=48)
+                except Exception:
+                    pass
             else:
-                terms_text = f"Terms: A 50% deposit (${deposit_amt:,.2f} NZD) is required to lock in the order and schedule delivery. Balance payable prior to dispatch."
-            pdf.multi_cell(0, 6, terms_text)
+                pdf.set_xy(14, header_y + 2)
+                pdf.set_font("Helvetica", "B", 20)
+                pdf.set_text_color(*NAVY)
+                pdf.cell(80, 10, "MAGIXITY", ln=False)
+
+            pdf.set_xy(95, header_y)
+            pdf.set_font("Helvetica", "B", 12)
+            pdf.set_text_color(*NAVY)
+            pdf.cell(101, 6, comp_name, ln=True, align="R")
+
+            pdf.set_font("Helvetica", "", 8.5)
+            pdf.set_text_color(*SLATE)
+            pdf.cell(182, 4.5, comp_addr, ln=True, align="R")
+            pdf.cell(182, 4.5, f"Tel: {comp_phone}  |  Email: {comp_email}", ln=True, align="R")
+            pdf.cell(182, 4.5, "Web: www.magixity.co.nz", ln=True, align="R")
+
+            pdf.set_font("Helvetica", "B", 9.5)
+            pdf.set_text_color(*NAVY)
+            pdf.cell(182, 6, f"GST Registration No: {comp_gst}", ln=True, align="R")
+
+            # 分割线
+            pdf.set_draw_color(*BORDER_GRAY)
+            pdf.set_line_width(0.4)
+            pdf.line(14, 44, 196, 44)
+
+            # 3. 单据标题与左右双卡片信息区
+            pdf.set_xy(14, 49)
+            pdf.set_font("Helvetica", "B", 18)
+            pdf.set_text_color(*NAVY)
+            pdf.cell(182, 9, doc_type, ln=True, align="L")
+
+            card_y = 61
+            pdf.set_fill_color(*LIGHT_BG)
+            pdf.rect(14, card_y, 105, 28, style="F")
+            pdf.set_xy(18, card_y + 3)
+            pdf.set_font("Helvetica", "B", 8)
+            pdf.set_text_color(*SLATE)
+            pdf.cell(95, 4, "PREPARED FOR / BILL TO", ln=True)
+
+            pdf.set_x(18)
+            pdf.set_font("Helvetica", "B", 10.5)
+            pdf.set_text_color(20, 20, 20)
+            pdf.cell(95, 5.5, cust_name, ln=True)
+
+            pdf.set_x(18)
+            pdf.set_font("Helvetica", "", 8.5)
+            pdf.set_text_color(60, 60, 60)
+            if cust_email.strip():
+                pdf.cell(95, 4.5, f"Contact: {cust_email.strip()}", ln=True)
+                pdf.set_x(18)
+            pdf.multi_cell(97, 4.2, f"Delivery / Site: {cust_addr}")
+
+            pdf.set_fill_color(*LIGHT_BG)
+            pdf.rect(123, card_y, 73, 28, style="F")
+            pdf.set_xy(127, card_y + 3)
+            pdf.set_font("Helvetica", "B", 8)
+            pdf.set_text_color(*SLATE)
+            pdf.cell(65, 4, "DOCUMENT DETAILS", ln=True)
+
+            pdf.set_x(127)
+            pdf.set_font("Helvetica", "", 9)
+            pdf.set_text_color(40, 40, 40)
+            pdf.cell(28, 5.5, "Reference No:", ln=False)
+            pdf.set_font("Helvetica", "B", 9)
+            pdf.cell(37, 5.5, doc_number, ln=True, align="R")
+
+            pdf.set_x(127)
+            pdf.set_font("Helvetica", "", 9)
+            pdf.cell(28, 5.5, "Issue Date:", ln=False)
+            pdf.set_font("Helvetica", "B", 9)
+            pdf.cell(37, 5.5, datetime.now().strftime("%d %b %Y"), ln=True, align="R")
+
+            pdf.set_x(127)
+            pdf.set_font("Helvetica", "", 9)
+            pdf.cell(28, 5.5, "Currency:", ln=False)
+            pdf.set_font("Helvetica", "B", 9)
+            pdf.cell(37, 5.5, "NZD (New Zealand Dollar)", ln=True, align="R")
+
+            # 4. 现代企业风明细表
+            pdf.set_xy(14, 96)
+            pdf.set_fill_color(*NAVY)
+            pdf.set_text_color(255, 255, 255)
+            pdf.set_font("Helvetica", "B", 9)
+            pdf.cell(104, 9, "  ITEM & SPECIFICATION", border=0, fill=True)
+            pdf.cell(18, 9, "QTY", border=0, align="C", fill=True)
+            pdf.cell(28, 9, "UNIT PRICE", border=0, align="R", fill=True)
+            pdf.cell(32, 9, "TOTAL (EXCL.)", border=0, ln=True, align="R", fill=True)
+
+            pdf.set_font("Helvetica", "", 9)
+            for idx, item in enumerate(line_items):
+                if idx % 2 == 1:
+                    pdf.set_fill_color(*LIGHT_BG)
+                else:
+                    pdf.set_fill_color(255, 255, 255)
+
+                pdf.set_x(14)
+                pdf.set_text_color(30, 30, 30)
+                safe_desc = f"  {idx + 1}. {item['desc']}".encode("latin-1", "replace").decode("latin-1")
+                pdf.cell(104, 8.5, safe_desc[:60], border=0, fill=True)
+                pdf.cell(18, 8.5, f"{item['qty']:g}", border=0, align="C", fill=True)
+                pdf.cell(28, 8.5, f"${item['unit']:,.2f}", border=0, align="R", fill=True)
+                pdf.set_font("Helvetica", "B", 9)
+                pdf.cell(32, 8.5, f"${item['total']:,.2f}  ", border=0, ln=True, align="R", fill=True)
+                pdf.set_font("Helvetica", "", 9)
+
+                pdf.set_draw_color(*BORDER_GRAY)
+                pdf.set_line_width(0.2)
+                pdf.line(14, pdf.get_y(), 196, pdf.get_y())
+
+            # 5. 右下角财务汇总与高亮总价块
+            pdf.ln(5)
+            sum_x = 118
+            pdf.set_x(sum_x)
+            pdf.set_font("Helvetica", "", 9.5)
+            pdf.set_text_color(*SLATE)
+            pdf.cell(44, 7, "Subtotal (Excl. GST):", align="R")
+            pdf.set_text_color(20, 20, 20)
+            pdf.cell(34, 7, f"${net_total:,.2f}  ", ln=True, align="R")
+
+            pdf.set_x(sum_x)
+            pdf.set_text_color(*SLATE)
+            pdf.cell(44, 7, "GST (15%):", align="R")
+            pdf.set_text_color(20, 20, 20)
+            pdf.cell(34, 7, f"${gst_amt:,.2f}  ", ln=True, align="R")
+
+            pdf.ln(1)
+            pdf.set_x(sum_x)
+            pdf.set_fill_color(*NAVY)
+            pdf.set_text_color(255, 255, 255)
+            pdf.set_font("Helvetica", "B", 10.5)
+            pdf.cell(44, 10, "TOTAL (INCL. GST):", align="R", fill=True)
+            pdf.cell(34, 10, f"${grand_total:,.2f}  ", ln=True, align="R", fill=True)
+
+            # 6. 银行收款信息卡片
+            pdf.ln(10)
+            bank_y = pdf.get_y()
+            if bank_y > 245:
+                pdf.add_page()
+                bank_y = 20
+
+            pdf.set_fill_color(*LIGHT_BG)
+            pdf.rect(14, bank_y, 182, 23, style="F")
+            pdf.set_fill_color(*NAVY)
+            pdf.rect(14, bank_y, 2.5, 23, style="F")
+
+            pdf.set_xy(20, bank_y + 2.5)
+            pdf.set_font("Helvetica", "B", 8.5)
+            pdf.set_text_color(*NAVY)
+            pdf.cell(170, 4.5, "REMITTANCE & BANK TRANSFER DETAILS", ln=True)
+
+            pdf.set_x(20)
+            pdf.set_font("Helvetica", "", 9)
+            pdf.set_text_color(40, 40, 40)
+            pdf.cell(170, 5, f"Bank: {bank_name}   |   Account Name: {bank_acc_name}", ln=True)
+
+            pdf.set_x(20)
+            pdf.set_font("Helvetica", "B", 9.5)
+            pdf.set_text_color(20, 20, 20)
+            pdf.cell(170, 5.5, f"Account Number: {bank_acc_num}     |     Payment Reference: {doc_number} ({cust_name})", ln=True)
+
+            # 7. 付款条款与页脚
+            pdf.ln(5)
+            pdf.set_x(14)
+            pdf.set_font("Helvetica", "I", 8.5)
+            pdf.set_text_color(*SLATE)
+            if deposit_pct == 100:
+                terms_text = f"Terms & Conditions: 100% full payment (${deposit_amt:,.2f} NZD incl. GST) is required to lock in the order and schedule freight dispatch. Upon payment, this document serves as a valid Tax Invoice for New Zealand GST purposes."
+            else:
+                terms_text = f"Terms & Conditions: A 50% deposit (${deposit_amt:,.2f} NZD incl. GST) is required to lock in the order. Remaining 50% balance payable prior to dispatch/delivery. This document serves as a valid Tax Invoice for New Zealand GST purposes."
+            pdf.multi_cell(182, 4.5, terms_text)
+
+            pdf.set_y(-15)
+            pdf.set_draw_color(*BORDER_GRAY)
+            pdf.line(14, pdf.get_y(), 196, pdf.get_y())
+            pdf.set_font("Helvetica", "", 7.5)
+            pdf.set_text_color(*SLATE)
+            pdf.cell(182, 6, f"Thank you for choosing {comp_name}  |  69 Foundry Road, Silverdale, Auckland  |  www.magixity.co.nz", align="C")
+
             return bytes(pdf.output())
 
-        # 生成逐行对应的 Xero 标准账单 CSV
-        inv_num = f"QU-{datetime.now().strftime('%m%d%H')}"
         today_str = datetime.now().strftime("%Y-%m-%d")
         xero_rows = []
         for item in line_items:
             xero_rows.append({
                 "ContactName": cust_name,
-                "InvoiceNumber": inv_num,
+                "InvoiceNumber": doc_number,
                 "InvoiceDate": today_str,
                 "DueDate": today_str,
                 "Description": item["desc"],
@@ -322,9 +526,9 @@ with tab1:
 
         col_b1, col_b2 = st.columns(2)
         with col_b1:
-            st.download_button("📥 下载正式英文 PDF 报价单", data=create_pdf(), file_name=f"Quote_{cust_name}.pdf", mime="application/pdf")
+            st.download_button("📥 下载国际商务风正式PDF", data=create_corporate_pdf(), file_name=f"{doc_number}_{cust_name}.pdf", mime="application/pdf", type="primary")
         with col_b2:
-            st.download_button("📊 导出 Xero 逐行标准 CSV", data=xero_df.to_csv(index=False).encode("utf-8"), file_name=f"Xero_Import_{cust_name}.csv", mime="text/csv")
+            st.download_button("📊 导出 Xero 逐行标准 CSV", data=xero_df.to_csv(index=False).encode("utf-8"), file_name=f"Xero_{doc_number}_{cust_name}.csv", mime="text/csv")
 
 # --- 模块 2：合同库存 & 维运网货柜追踪 ---
 with tab2:
