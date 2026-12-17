@@ -57,7 +57,7 @@ def clean_ascii(val: str) -> str:
 
 @st.cache_resource
 def init_supabase() -> Client:
-raw_url = clean_ascii(st.secrets.get("SUPABASE_URL", ""))
+    raw_url = clean_ascii(st.secrets.get("SUPABASE_URL", ""))
     raw_key = clean_ascii(st.secrets.get("SUPABASE_KEY", ""))
     return create_client(raw_url, raw_key)
 
