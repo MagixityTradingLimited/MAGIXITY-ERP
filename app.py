@@ -7,42 +7,103 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 from fpdf import FPDF
 from openai import OpenAI
+from supabase import create_client, Client
 
 # ================= 页面基础配置 =================
 st.set_page_config(page_title="Magixity 业务智能中台", page_icon="🏢", layout="wide")
 
-# 使用新西兰本地时间
 nz_now = datetime.now(ZoneInfo("Pacific/Auckland"))
 date_code = nz_now.strftime("%Y%m%d")
 
-# 初始化默认库存与标准售价数据
-if "inventory" not in st.session_state:
-    st.session_state.inventory = pd.DataFrame([
-        {"型号 Model": "4m x 3m Standard Cabin", "现货数量 In Stock": 3, "在途数量 In Transit": 4, "货柜号 Container": "FFAU7196428", "预计到港 ETA": "2027-01-15", "USD成本 Cost(USD)": 1600, "NZD售价 Price(NZD)": 4799},
-        {"型号 Model": "6m x 3m Standard Cabin", "现货数量 In Stock": 4, "在途数量 In Transit": 6, "货柜号 Container": "FFAU7196428", "预计到港 ETA": "2027-01-15", "USD成本 Cost(USD)": 2000, "NZD售价 Price(NZD)": 5999},
-        {"型号 Model": "6m x 4m Standard Cabin", "现货数量 In Stock": 2, "在途数量 In Transit": 4, "货柜号 Container": "FFAU7196428", "预计到港 ETA": "2027-01-15", "USD成本 Cost(USD)": 2400, "NZD售价 Price(NZD)": 6999},
-        {"型号 Model": "8m x 3m Standard Cabin", "现货数量 In Stock": 1, "在途数量 In Transit": 2, "货柜号 Container": "TGBU8823109", "预计到港 ETA": "2027-02-05", "USD成本 Cost(USD)": 3300, "NZD售价 Price(NZD)": 9999},
-        {"型号 Model": "8m x 4m Standard Cabin", "现货数量 In Stock": 1, "在途数量 In Transit": 2, "货柜号 Container": "TGBU8823109", "预计到港 ETA": "2027-02-05", "USD成本 Cost(USD)": 3600, "NZD售价 Price(NZD)": 10599},
-        {"型号 Model": "12m x 4m Standard Cabin", "现货数量 In Stock": 1, "在途数量 In Transit": 2, "货柜号 Container": "TGBU8823109", "预计到港 ETA": "2027-02-05", "USD成本 Cost(USD)": 4500, "NZD售价 Price(NZD)": 12999},
-    ])
+# ================= 1. 安全登录门禁与角色权限隔离 =================
+if "logged_in" not in st.session_state:
+    st.session_state.logged_in = False
+    st.session_state.role = None
+    st.session_state.username = ""
 
-if "crm" not in st.session_state:
-    st.session_state.crm = pd.DataFrame([
-        {"客户姓名 Name": "Dave Mount", "电话 Phone": "", "来源 Source": "Trade Me / Email", "意向型号 Model": "6m x 3m Standard Cabin", "送货地 Location": "Cromwell (Depot)", "状态 Status": "待发正式报价 Quote Pending", "备注 Notes": "只保留外墙装饰板+推拉门+2窗，运费$3500"},
-        {"客户姓名 Name": "David Smith", "电话 Phone": "021-123-4567", "来源 Source": "Trade Me", "意向型号 Model": "6m x 3m Standard Cabin", "送货地 Location": "Orewa", "状态 Status": "已发报价 Quoted", "备注 Notes": "需加装卫浴包，考虑5%折扣"},
-    ])
+if not st.session_state.logged_in:
+    col_l, col_m, col_r = st.columns([1, 1.5, 1])
+    with col_m:
+        st.title("🏢 Magixity 业务智能中台")
+        st.subheader("请登录系统 (System Login)")
+        u_input = st.text_input("账号 (Username)")
+        p_input = st.text_input("密码 (Password)", type="password")
+        if st.button("登录 (Sign In)", type="primary", use_container_width=True):
+            if u_input == st.secrets.get("ADMIN_USER", "admin") and p_input == st.secrets.get("ADMIN_PASS", "Magixity888"):
+                st.session_state.logged_in = True
+                st.session_state.role = "admin"
+                st.session_state.username = u_input
+                st.rerun()
+            elif u_input == st.secrets.get("STAFF_USER", "staff") and p_input == st.secrets.get("STAFF_PASS", "Silverdale123"):
+                st.session_state.logged_in = True
+                st.session_state.role = "staff"
+                st.session_state.username = u_input
+                st.rerun()
+            else:
+                st.error("❌ 账号或密码错误，请重试。")
+    st.stop()
 
-if "ads" not in st.session_state:
-    st.session_state.ads = pd.DataFrame([
-        {"平台 Platform": "Google Ads", "本月花费 Spend(NZD)": 850, "带来询盘 Leads": 18, "已成交 Deals": 2},
-        {"平台 Platform": "Trade Me", "本月花费 Spend(NZD)": 520, "带来询盘 Leads": 26, "已成交 Deals": 3},
-        {"平台 Platform": "Facebook Ads", "本月花费 Spend(NZD)": 400, "带来询盘 Leads": 12, "已成交 Deals": 1},
-    ])
+is_admin = (st.session_state.role == "admin")
 
-# ================= 侧边栏：公司抬头、Logo、GST与收款账号 =================
+# ================= 2. 动态主题换肤 CSS 引擎 =================
+if "custom_css" not in st.session_state:
+    st.session_state.custom_css = ""
+if st.session_state.custom_css:
+    st.markdown(f"<style>{st.session_state.custom_css}</style>", unsafe_allow_html=True)
+
+# ================= 3. 初始化云端数据库连接与数据同步 =================
+@st.cache_resource
+def init_supabase() -> Client:
+    return create_client(st.secrets["SUPABASE_URL"], st.secrets["SUPABASE_KEY"])
+
+supabase = init_supabase()
+
+def load_cloud_data():
+    # 读取库存表
+    inv_res = supabase.table("inventory").select("*").order("id").execute()
+    df_inv = pd.DataFrame(inv_res.data)
+    if not df_inv.empty:
+        df_inv = df_inv.rename(columns={
+            "model": "型号 Model", "in_stock": "现货数量 In Stock", "in_transit": "在途数量 In Transit",
+            "container": "货柜号 Container", "eta": "预计到港 ETA", "cost_usd": "USD成本 Cost(USD)", "price_nzd": "NZD售价 Price(NZD)"
+        })
+
+    # 读取 CRM 表
+    crm_res = supabase.table("crm").select("*").order("id").execute()
+    df_crm = pd.DataFrame(crm_res.data)
+    if not df_crm.empty:
+        df_crm = df_crm.rename(columns={
+            "name": "客户姓名 Name", "phone": "电话 Phone", "source": "来源 Source",
+            "model": "意向型号 Model", "location": "送货地 Location", "status": "状态 Status", "notes": "备注 Notes"
+        })
+
+    # 读取广告表
+    ads_res = supabase.table("ads").select("*").order("id").execute()
+    df_ads = pd.DataFrame(ads_res.data)
+    if not df_ads.empty:
+        df_ads = df_ads.rename(columns={
+            "platform": "平台 Platform", "spend_nzd": "本月花费 Spend(NZD)", "leads": "带来询盘 Leads", "deals": "已成交 Deals"
+        })
+    return df_inv, df_crm, df_ads
+
+df_inv, df_crm, df_ads = load_cloud_data()
+
+# ================= 侧边栏：账号状态、公司抬头、Logo、GST与收款账号 =================
 with st.sidebar:
     st.title("🏢 Magixity 控制台")
-    api_key = st.text_input("🔑 输入 OpenAI API Key (开启AI语音/指令)", type="password")
+    role_label = "👑 老板管理员 (全权限)" if is_admin else "👤 员工账号 (标准权限)"
+    st.success(f"当前登录：`{st.session_state.username}`\n\n角色：**{role_label}**")
+    if st.button("🚪 退出登录 (Logout)"):
+        st.session_state.logged_in = False
+        st.rerun()
+
+    st.divider()
+    secret_key = st.secrets.get("OPENAI_API_KEY", "")
+    if secret_key and secret_key.startswith("sk-"):
+        api_key = secret_key
+        st.caption("✅ AI 语音/指令密钥已从后台安全加载")
+    else:
+        api_key = st.text_input("🔑 输入 OpenAI API Key (开启AI语音/指令)", type="password")
     
     st.divider()
     st.subheader("💱 三币种实时参考汇率")
@@ -66,18 +127,18 @@ with st.sidebar:
     bank_acc_num = st.text_input("银行账号 (Account Number)", "06-0489-0835870-01")
 
 # ================= 顶部：中英文语音 & 文字 AI 指挥官 =================
-st.header("🎙️ AI 智能指挥官 (支持中英文语音或文字直接执行)")
+st.header("🎙️ AI 智能指挥官 (支持中英文语音/文字录入、查数、口头换肤)")
 col_voice, col_text = st.columns([1, 2])
 
 with col_voice:
     audio_value = st.audio_input("按住说话 (支持中英混合指令)")
 
 with col_text:
-    text_command = st.text_input("或者直接输入指令（例如：新增客户 Mike 电话 021555666 来源 Facebook 想要 6m x 4m 送到 Albany）")
+    text_command = st.text_input("输入指令（如：新增客户 Mike 电话 021555666 来源 Facebook 想要 6m x 4m 送到 Albany / 把网页背景改成深蓝色商务风）")
     run_cmd = st.button("🚀 执行指令", type="primary")
 
 final_prompt = ""
-if audio_value and api_key:
+if audio_value and api_key and api_key.startswith("sk-"):
     client = OpenAI(api_key=api_key)
     transcript = client.audio.transcriptions.create(model="whisper-1", file=audio_value)
     final_prompt = transcript.text
@@ -87,45 +148,63 @@ elif run_cmd and text_command:
 
 if final_prompt:
     if not api_key or not api_key.startswith("sk-"):
-        st.warning("⚠️ 请先在左侧边栏填入有效的 OpenAI API Key（以 sk- 开头）才能启用 AI 自动执行功能。")
+        st.warning("⚠️ 请先在 Streamlit Secrets 或左侧边栏填入有效的 OpenAI API Key（以 sk- 开头）。")
     else:
         client = OpenAI(api_key=api_key)
+        inv_context = df_inv.drop(columns=["USD成本 Cost(USD)"], errors="ignore").to_dict(orient="records") if not is_admin else df_inv.to_dict(orient="records")
         sys_prompt = f"""
-        你是 Magixity Trading Limited 的智能业务助手。当前库存数据：{st.session_state.inventory.to_dict(orient='records')}。
-        当前客户数据：{st.session_state.crm.to_dict(orient='records')}。
-        如果用户要求【新增客户】，请严格返回 JSON 格式：{{"action": "add_crm", "data": {{"客户姓名 Name": "", "电话 Phone": "", "来源 Source": "", "意向型号 Model": "", "送货地 Location": "", "状态 Status": "新询盘 New", "备注 Notes": ""}}}}
-        如果用户要求【查询数据或汇报情况】，请直接用简明清晰的中文回答。
+        你是 Magixity Trading Limited 的智能业务助手。当前用户角色：{'管理员' if is_admin else '普通员工'}。
+        当前库存数据：{inv_context}。
+        当前客户数据：{df_crm.to_dict(orient='records')}。
+        1. 如果用户要求【新增客户】，严格返回 JSON：{{"action": "add_crm", "data": {{"name": "", "phone": "", "source": "", "model": "", "location": "", "status": "新询盘 New", "notes": ""}}}}
+        2. 如果用户要求【美化网页/换肤/改颜色/改字体】，严格返回 JSON：{{"action": "update_css", "css": "有效的Streamlit CSS代码（针对 .stApp 等选择器）", "msg": "已为您切换界面风格"}}
+        3. 如果用户要求【查询数据或汇报情况】，直接用简明清晰的中文回答。
         """
         res = client.chat.completions.create(
             model="gpt-4o-mini",
             messages=[{"role": "system", "content": sys_prompt}, {"role": "user", "content": final_prompt}]
         )
         reply = res.choices[0].message.content
-        if "add_crm" in reply:
+        if '"action": "add_crm"' in reply:
             try:
                 clean_json = reply[reply.find("{"):reply.rfind("}")+1]
                 parsed = json.loads(clean_json)
-                new_row = pd.DataFrame([parsed["data"]])
-                st.session_state.crm = pd.concat([st.session_state.crm, new_row], ignore_index=True)
-                st.success(f"✅ AI 已自动将客户 **{parsed['data']['客户姓名 Name']}** 录入 CRM 系统！")
-            except Exception:
-                st.info(reply)
+                supabase.table("crm").insert(parsed["data"]).execute()
+                st.success(f"✅ AI 已自动将客户 **{parsed['data']['name']}** 永久写入云端 CRM 系统！")
+                st.rerun()
+            except Exception as e:
+                st.error(f"录入异常：{e}")
+        elif '"action": "update_css"' in reply:
+            if is_admin:
+                parsed = json.loads(reply[reply.find("{"):reply.rfind("}")+1])
+                st.session_state.custom_css = parsed["css"]
+                st.success(f"🎨 {parsed.get('msg', '界面美化已生效！')}")
+                st.rerun()
+            else:
+                st.warning("⚠️ 仅老板管理员账号支持修改网页视觉主题。")
         else:
             st.info(f"🤖 **AI 回复：**\n\n{reply}")
 
 st.divider()
 
-# ================= 主功能区：五大核心模块标签页 =================
-tab1, tab2, tab3, tab4, tab5 = st.tabs([
-    "📄 正式税务发票/报价 & Xero导出", 
-    "📦 合同库存 & 维运网船期", 
-    "👥 客户跟进 (CRM)", 
-    "📊 广告投放 ROI", 
-    "🌐 Hostinger 官网联动"
-])
+# ================= 主功能区（按角色动态分配标签页） =================
+if is_admin:
+    tabs = st.tabs([
+        "📄 正式税务发票/报价 & Xero导出", 
+        "📦 合同库存 & 维运网船期", 
+        "👥 客户跟进 (CRM)", 
+        "📊 广告投放 ROI", 
+        "🌐 Hostinger 官网联动"
+    ])
+else:
+    tabs = st.tabs([
+        "📄 正式税务发票/报价 & Xero导出", 
+        "📦 现货库存 & 船期查询", 
+        "👥 客户跟进 (CRM)"
+    ])
 
 # --- 模块 1：正式税务发票/报价单 + Xero CSV + 国际企业级PDF排版 ---
-with tab1:
+with tabs[0]:
     st.subheader("一键生成国际商务风 PDF 税务发票/报价单 & Xero 导入表")
     c1, c2 = st.columns([1.25, 1])
     
@@ -135,7 +214,6 @@ with tab1:
         with col_doc1:
             doc_type = st.selectbox("单据抬头类型 (Document Type)", ["FORMAL QUOTATION", "TAX INVOICE", "TAX INVOICE / QUOTE"])
         with col_doc2:
-            # 根据单据类型自动生成对应前缀的编号 (QU- 或 INV-)
             auto_prefix = "QU" if "QUOTATION" in doc_type else "INV"
             default_doc_no = f"{auto_prefix}-{date_code}-01"
             if "last_doc_type" not in st.session_state or st.session_state.last_doc_type != doc_type:
@@ -149,7 +227,7 @@ with tab1:
         
         col_m, col_q = st.columns([3, 1])
         with col_m:
-            selected_model = st.selectbox("选择箱房型号 (Cabin Model)", st.session_state.inventory["型号 Model"], index=1)
+            selected_model = st.selectbox("选择箱房型号 (Cabin Model)", df_inv["型号 Model"], index=1 if len(df_inv) > 1 else 0)
         with col_q:
             qty = st.number_input("数量 (Qty)", min_value=1, value=1)
 
@@ -234,12 +312,13 @@ with tab1:
         
         col_d_pct, col_dep = st.columns(2)
         with col_d_pct:
-            discount_pct = st.slider("整单折扣比例 Discount (%)", 0, 20, 0)
+            max_disc = 20 if is_admin else 5
+            discount_pct = st.slider("整单折扣比例 Discount (员工上限5%, 管理员20%)", 0, max_disc, 0)
         with col_dep:
             deposit_pct = st.radio("锁单定金比例", [50, 100], index=1, horizontal=True)
 
     with c2:
-        row_info = st.session_state.inventory[st.session_state.inventory["型号 Model"] == selected_model].iloc[0]
+        row_info = df_inv[df_inv["型号 Model"] == selected_model].iloc[0]
         unit_price_nzd = float(row_info["NZD售价 Price(NZD)"])
         unit_cost_usd = float(row_info["USD成本 Cost(USD)"])
 
@@ -290,19 +369,19 @@ with tab1:
         grand_total = net_total + gst_amt
         deposit_amt = grand_total * (deposit_pct / 100.0)
 
-        # 老板专属毛利测算
-        est_cost_nzd = (unit_cost_usd * qty * usd_to_nzd) + ((subtotal - unit_price_nzd * qty) * 0.55)
-        est_profit_nzd = net_total - est_cost_nzd
-        margin_pct = (est_profit_nzd / net_total) * 100 if net_total > 0 else 0
-
         st.metric("含税总价 Grand Total (incl. GST)", f"${grand_total:,.2f} NZD", f"{deposit_pct}% 应付金额: ${deposit_amt:,.2f} NZD")
-        st.success(f"🔒 **老板内部利润预估**：不含税实收 `${net_total:,.2f}` | 预估成本 `${est_cost_nzd:,.2f}` | **预计毛利 `${est_profit_nzd:,.2f} NZD` ({margin_pct:.1f}%)**")
+
+        # 老板专属毛利测算（员工账号自动隐藏）
+        if is_admin:
+            est_cost_nzd = (unit_cost_usd * qty * usd_to_nzd) + ((subtotal - unit_price_nzd * qty) * 0.55)
+            est_profit_nzd = net_total - est_cost_nzd
+            margin_pct = (est_profit_nzd / net_total) * 100 if net_total > 0 else 0
+            st.success(f"🔒 **老板内部利润预估**：不含税实收 `${net_total:,.2f}` | 预估成本 `${est_cost_nzd:,.2f}` | **预计毛利 `${est_profit_nzd:,.2f} NZD` ({margin_pct:.1f}%)**")
 
         st.markdown("**📋 当前单据明细预览 (不含税 NZD)：**")
         preview_df = pd.DataFrame([{"项目 Description": i["desc"], "数量 Qty": i["qty"], "金额 Amount": f"${i['total']:,.2f}"} for i in line_items])
         st.dataframe(preview_df, use_container_width=True, hide_index=True)
 
-        # 获取 Logo 路径
         def get_logo_path():
             if uploaded_logo is not None:
                 ext = uploaded_logo.name.split(".")[-1]
@@ -315,7 +394,6 @@ with tab1:
                     return local_name
             return None
 
-        # 自定义 PDF 类，固定单页底部页脚，不触发多余空白页
         class CorporatePDF(FPDF):
             def footer(self):
                 self.set_y(-14)
@@ -326,7 +404,6 @@ with tab1:
                 self.set_text_color(100, 110, 125)
                 self.cell(0, 6, f"Thank you for choosing {comp_name}  |  69 Foundry Road, Silverdale, Auckland  |  www.magixity.co.nz", align="C")
 
-        # 国际一线企业视觉风格 PDF 生成器（支持自动换行、Logo完整留白、无多余分页）
         def create_corporate_pdf():
             pdf = CorporatePDF()
             pdf.set_auto_page_break(auto=True, margin=18)
@@ -337,11 +414,9 @@ with tab1:
             LIGHT_BG = (245, 247, 250)
             BORDER_GRAY = (218, 224, 232)
 
-            # 1. 顶部品牌色装饰横条
             pdf.set_fill_color(*NAVY)
             pdf.rect(0, 0, 210, 4.5, style="F")
 
-            # 2. 顶部抬头区：左侧完整展示方形 Logo（w=35, 预留足够高度不被分割线压住），右侧公司信息
             logo_file = get_logo_path()
             header_y = 11
             if logo_file and os.path.exists(logo_file):
@@ -370,12 +445,10 @@ with tab1:
             pdf.set_text_color(*NAVY)
             pdf.cell(182, 6, f"GST Registration No: {comp_gst}", ln=True, align="R")
 
-            # 抬头分割线放在 y=50 处，彻底避开底部 Logo 边缘
             pdf.set_draw_color(*BORDER_GRAY)
             pdf.set_line_width(0.4)
             pdf.line(14, 50, 196, 50)
 
-            # 3. 单据标题与左右双卡片信息区
             pdf.set_xy(14, 54)
             pdf.set_font("Helvetica", "B", 17)
             pdf.set_text_color(*NAVY)
@@ -428,7 +501,6 @@ with tab1:
             pdf.set_font("Helvetica", "B", 9)
             pdf.cell(37, 5.5, "NZD (New Zealand Dollar)", ln=True, align="R")
 
-            # 4. 现代企业风明细表（支持超长描述自动换行）
             pdf.set_xy(14, 98)
             pdf.set_fill_color(*NAVY)
             pdf.set_text_color(255, 255, 255)
@@ -443,24 +515,20 @@ with tab1:
                 row_start_y = pdf.get_y()
                 safe_desc = f"{idx + 1}. {item['desc']}".encode("latin-1", "replace").decode("latin-1")
 
-                # 先在临时不可见位置测算换行后的实际行高
                 pdf.set_xy(16, row_start_y + 2)
                 lines = pdf.multi_cell(100, 4.8, safe_desc, split_only=True)
                 row_height = max(8.5, len(lines) * 4.8 + 4)
 
-                # 绘制整行斑马纹背景底色
                 if idx % 2 == 1:
                     pdf.set_fill_color(*LIGHT_BG)
                 else:
                     pdf.set_fill_color(255, 255, 255)
                 pdf.rect(14, row_start_y, 182, row_height, style="F")
 
-                # 写入自动换行的描述列
                 pdf.set_xy(16, row_start_y + 2)
                 pdf.set_text_color(30, 30, 30)
                 pdf.multi_cell(100, 4.8, safe_desc)
 
-                # 写入数量、单价、小计（垂直居中对齐第一行）
                 pdf.set_xy(118, row_start_y + 2)
                 pdf.cell(18, 5, f"{item['qty']:g}", align="C")
                 pdf.cell(28, 5, f"${item['unit']:,.2f}", align="R")
@@ -474,7 +542,6 @@ with tab1:
                 pdf.line(14, next_y, 196, next_y)
                 pdf.set_y(next_y)
 
-            # 5. 右下角财务汇总与高亮总价块
             pdf.ln(4)
             sum_x = 118
             pdf.set_x(sum_x)
@@ -498,7 +565,6 @@ with tab1:
             pdf.cell(44, 9.5, "TOTAL (INCL. GST):", align="R", fill=True)
             pdf.cell(34, 9.5, f"${grand_total:,.2f}  ", ln=True, align="R", fill=True)
 
-            # 6. 银行收款信息卡片
             pdf.ln(7)
             bank_y = pdf.get_y()
             pdf.set_fill_color(*LIGHT_BG)
@@ -521,7 +587,6 @@ with tab1:
             pdf.set_text_color(20, 20, 20)
             pdf.cell(170, 5, f"Account Number: {bank_acc_num}     |     Payment Reference: {doc_number} ({cust_name})", ln=True)
 
-            # 7. 付款条款
             pdf.ln(4)
             pdf.set_x(14)
             pdf.set_font("Helvetica", "I", 8.5)
@@ -556,44 +621,96 @@ with tab1:
         with col_b2:
             st.download_button("📊 导出 Xero 逐行标准 CSV", data=xero_df.to_csv(index=False).encode("utf-8"), file_name=f"Xero_{doc_number}_{cust_name}.csv", mime="text/csv")
 
-# --- 模块 2：合同库存 & 维运网货柜追踪 ---
-with tab2:
-    st.subheader("Silverdale 现货库存 & 国内采购合同在途追踪")
-    edited_inv = st.data_editor(st.session_state.inventory, num_rows="dynamic", use_container_width=True)
-    st.session_state.inventory = edited_inv
+# --- 模块 2：合同库存 & 维运网货柜追踪 (云端永久同步) ---
+with tabs[1]:
+    st.subheader("Silverdale 现货库存 & 国内采购合同在途追踪 (云端实时同步)")
+    display_inv = df_inv.drop(columns=["id"], errors="ignore") if is_admin else df_inv.drop(columns=["id", "USD成本 Cost(USD)"], errors="ignore")
+    edited_inv = st.data_editor(display_inv, num_rows="dynamic" if is_admin else "fixed", use_container_width=True, disabled=not is_admin)
+    
+    if is_admin and st.button("💾 保存库存修改到云端数据库"):
+        for idx, r in edited_inv.iterrows():
+            db_row = {
+                "model": str(r["型号 Model"]),
+                "in_stock": int(r["现货数量 In Stock"]),
+                "in_transit": int(r["在途数量 In Transit"]),
+                "container": str(r["货柜号 Container"]),
+                "eta": str(r["预计到港 ETA"]),
+                "cost_usd": float(r["USD成本 Cost(USD)"]),
+                "price_nzd": float(r["NZD售价 Price(NZD)"])
+            }
+            if idx < len(df_inv):
+                rec_id = int(df_inv.iloc[idx]["id"])
+                supabase.table("inventory").update(db_row).eq("id", rec_id).execute()
+            else:
+                supabase.table("inventory").insert(db_row).execute()
+        st.success("✅ 库存修改已永久保存至云端！")
+        st.rerun()
     
     st.markdown("### 🚢 维运网货柜实时动态直达")
     c_num = st.text_input("输入要查询的货柜号 / 提单号", "FFAU7196428")
     st.link_button(f"🔍 前往维运网追踪货柜 [{c_num}] 船期与靠泊状态", "https://weiyun001.com")
 
-# --- 模块 3：CRM 客户管理 ---
-with tab3:
-    st.subheader("全渠道客户询盘与定金跟进表 (支持直接双击表格修改)")
-    edited_crm = st.data_editor(st.session_state.crm, num_rows="dynamic", use_container_width=True)
-    st.session_state.crm = edited_crm
+# --- 模块 3：CRM 客户管理 (云端永久同步) ---
+with tabs[2]:
+    st.subheader("全渠道客户询盘与定金跟进表 (所有人可新增与更新状态)")
+    display_crm = df_crm.drop(columns=["id"], errors="ignore")
+    edited_crm = st.data_editor(display_crm, num_rows="dynamic", use_container_width=True)
+    if st.button("💾 保存客户跟进记录到云端数据库"):
+        for idx, r in edited_crm.iterrows():
+            db_row = {
+                "name": str(r["客户姓名 Name"]),
+                "phone": str(r["电话 Phone"]),
+                "source": str(r["来源 Source"]),
+                "model": str(r["意向型号 Model"]),
+                "location": str(r["送货地 Location"]),
+                "status": str(r["状态 Status"]),
+                "notes": str(r["备注 Notes"])
+            }
+            if idx < len(df_crm):
+                rec_id = int(df_crm.iloc[idx]["id"])
+                supabase.table("crm").update(db_row).eq("id", rec_id).execute()
+            else:
+                supabase.table("crm").insert(db_row).execute()
+        st.success("✅ 客户记录已永久保存至云端！")
+        st.rerun()
 
-# --- 模块 4：广告 ROI 看板 ---
-with tab4:
-    st.subheader("各平台广告投入与真实成单回报率 (ROI)")
-    edited_ads = st.data_editor(st.session_state.ads, num_rows="dynamic", use_container_width=True)
-    st.session_state.ads = edited_ads
-    total_spend = edited_ads["本月花费 Spend(NZD)"].sum()
-    total_leads = edited_ads["带来询盘 Leads"].sum()
-    total_deals = edited_ads["已成交 Deals"].sum()
-    cpl = total_spend / total_leads if total_leads > 0 else 0
-    st.info(f"📈 **本月汇总**：广告总投入 `${total_spend:,.2f} NZD` | 总有效询盘 `{total_leads}` 条 | 平均单条询盘成本 `${cpl:,.2f} NZD` | 总成交 `{total_deals}` 单")
+# --- 仅管理员可见：广告 ROI 与 Hostinger 官网联动 ---
+if is_admin:
+    with tabs[3]:
+        st.subheader("各平台广告投入与真实成单回报率 (ROI)")
+        display_ads = df_ads.drop(columns=["id"], errors="ignore")
+        edited_ads = st.data_editor(display_ads, num_rows="dynamic", use_container_width=True)
+        if st.button("💾 保存广告数据到云端"):
+            for idx, r in edited_ads.iterrows():
+                db_row = {
+                    "platform": str(r["平台 Platform"]),
+                    "spend_nzd": float(r["本月花费 Spend(NZD)"]),
+                    "leads": int(r["带来询盘 Leads"]),
+                    "deals": int(r["已成交 Deals"])
+                }
+                if idx < len(df_ads):
+                    rec_id = int(df_ads.iloc[idx]["id"])
+                    supabase.table("ads").update(db_row).eq("id", rec_id).execute()
+                else:
+                    supabase.table("ads").insert(db_row).execute()
+            st.success("✅ 广告数据已保存！")
+            st.rerun()
+        total_spend = edited_ads["本月花费 Spend(NZD)"].sum()
+        total_leads = edited_ads["带来询盘 Leads"].sum()
+        total_deals = edited_ads["已成交 Deals"].sum()
+        cpl = total_spend / total_leads if total_leads > 0 else 0
+        st.info(f"📈 **本月汇总**：广告总投入 `${total_spend:,.2f} NZD` | 总有效询盘 `{total_leads}` 条 | 平均单条询盘成本 `${cpl:,.2f} NZD` | 总成交 `{total_deals}` 单")
 
-# --- 模块 5：Hostinger 官网联动 ---
-with tab5:
-    st.subheader("Hostinger 官网 (magixity.co.nz) 现货公告同步器")
-    st.write("在 Hostinger 网页编辑器中添加一个 **Embed Code（嵌入代码）** 模块，粘贴以下代码，即可把上方库存表里的最新现货与到港时间同步展示在官网上：")
-    embed_html = f"""<div style="font-family: Arial; padding: 15px; border: 1px solid #ddd; border-radius: 8px; background: #f9f9f9;">
+    with tabs[4]:
+        st.subheader("Hostinger 官网 (magixity.co.nz) 现货公告同步器")
+        st.write("在 Hostinger 网页编辑器中添加一个 **Embed Code（嵌入代码）** 模块，粘贴以下代码，即可把上方库存表里的最新现货与到港时间同步展示在官网上：")
+        embed_html = f"""<div style="font-family: Arial; padding: 15px; border: 1px solid #ddd; border-radius: 8px; background: #f9f9f9;">
   <h3 style="margin-top:0;">🏗️ Magixity Silverdale Live Stock & Arrival Update</h3>
   <ul>
-    <li><strong>4m x 3m Standard Cabin:</strong> {st.session_state.inventory.iloc[0]['现货数量 In Stock']} In Stock</li>
-    <li><strong>6m x 3m Standard Cabin:</strong> {st.session_state.inventory.iloc[1]['现货数量 In Stock']} In Stock (Next Container ETA: {st.session_state.inventory.iloc[1]['预计到港 ETA']})</li>
-    <li><strong>6m x 4m Standard Cabin:</strong> {st.session_state.inventory.iloc[2]['现货数量 In Stock']} In Stock</li>
+    <li><strong>4m x 3m Standard Cabin:</strong> {df_inv.iloc[0]['现货数量 In Stock']} In Stock</li>
+    <li><strong>6m x 3m Standard Cabin:</strong> {df_inv.iloc[1]['现货数量 In Stock']} In Stock (Next Container ETA: {df_inv.iloc[1]['预计到港 ETA']})</li>
+    <li><strong>6m x 4m Standard Cabin:</strong> {df_inv.iloc[2]['现货数量 In Stock']} In Stock</li>
   </ul>
   <p style="font-size: 12px; color: #666;">Last Updated: {nz_now.strftime('%Y-%m-%d %H:%M')} NZT</p>
 </div>"""
-    st.code(embed_html, language="html")
+        st.code(embed_html, language="html")
