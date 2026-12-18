@@ -202,7 +202,7 @@ def get_xero_auth_url() -> str:
         "response_type": "code",
         "client_id": xero_cid,
         "redirect_uri": xero_redirect,
-        "scope": "offline_access accounting.transactions.read accounting.contacts.read",
+        "scope": "offline_access accounting.invoices.read accounting.payments.read accounting.contacts.read",
         "state": "magixity_erp_auth",
     }
     return XERO_AUTH_BASE + urllib.parse.urlencode(params)
