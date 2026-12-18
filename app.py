@@ -1528,31 +1528,58 @@ with tabs[inv_tab_idx]:
     )
 
     with st.expander("📂 展开管理：历次到货批次明细（新增 / 修改 / 删除每次到货数量，自动重算上方可用库存）", expanded=False):
-        if is_admin:
+               if is_admin:
             with st.form("form_add_arrival_batch", clear_on_submit=True):
-                st.markdown("**➕ 录入新到货批次**")
-                ac1, ac2, ac3, ac4 = st.columns([1.1, 2.3, 0.9, 1.3])
+                st.markdown("**➕ 批量录入新到货批次（填好日期与柜号后，在下方对应产品栏直接填数量即可）**")
+                ac1, ac2, ac3, ac4 = st.columns([1.1, 1.3, 1.3, 1.8])
                 with ac1:
                     new_arr_date = st.date_input("到货日期", value=nz_now.date())
                 with ac2:
-                    new_arr_model = st.selectbox("到货产品单项", ALL_INVENTORY_SYNC_ITEMS)
+                    new_arr_c1 = st.text_input("货柜号 1 *", placeholder="如: FFAU7196428")
                 with ac3:
-                    new_arr_qty = st.number_input("本次到货数量", min_value=1, step=1, value=1)
+                    new_arr_c2 = st.text_input("货柜号 2 (选填)", placeholder="如: MSKU9012345")
                 with ac4:
-                    new_arr_container = st.text_input("货柜号 / 批次", placeholder="如: FFAU7196428")
-                new_arr_notes = st.text_input("到货备注（选填）", placeholder="如: 10月上海发运第一批现货")
+                    new_arr_notes = st.text_input("本批到货备注 (选填)", placeholder="如: 12月上海发运整柜")
 
-                if st.form_submit_button("✅ 确认录入本批到货", type="primary"):
-                    if cloud_connected:
-                        supabase.table("stock_arrivals").insert({
-                            "arrival_date": new_arr_date.isoformat(),
-                            "model": new_arr_model,
-                            "quantity": int(new_arr_qty),
-                            "container": new_arr_container.strip(),
-                            "notes": new_arr_notes.strip(),
-                        }).execute()
-                        st.success(f"✅ 已录入到货：{new_arr_model} +{new_arr_qty}，上方库存已自动更新！")
-                        st.rerun()
+                batch_template_df = pd.DataFrame([
+                    {"产品 / 配件单项": m_item, "本次到货数量": 0}
+                    for m_item in ALL_INVENTORY_SYNC_ITEMS
+                ])
+                edited_batch_df = st.data_editor(
+                    batch_template_df,
+                    use_container_width=True,
+                    hide_index=True,
+                    height=380,
+                    key="batch_arrival_matrix_editor",
+                    column_config={
+                        "产品 / 配件单项": st.column_config.TextColumn("产品 / 配件单项 (Model)", disabled=True, width="large"),
+                        "本次到货数量": st.column_config.NumberColumn("本次到货数量 (填 >0 的数字)", min_value=0, step=1, default=0),
+                    }
+                )
+
+                if st.form_submit_button("✅ 一键批量录入本批所有到货", type="primary"):
+                    if not cloud_connected:
+                        st.error("当前云端数据库未连接，请先核对 Secrets 里的 SUPABASE_KEY。")
+                    else:
+                        containers_combined = " / ".join([c.strip() for c in [new_arr_c1, new_arr_c2] if c.strip()])
+                        rows_to_insert = []
+                        for _, b_row in edited_batch_df.iterrows():
+                            q_num = int(b_row["本次到货数量"] or 0)
+                            if q_num > 0:
+                                rows_to_insert.append({
+                                    "arrival_date": new_arr_date.isoformat(),
+                                    "model": str(b_row["产品 / 配件单项"]).strip(),
+                                    "quantity": q_num,
+                                    "container": containers_combined,
+                                    "notes": new_arr_notes.strip(),
+                                })
+                        if not rows_to_insert:
+                            st.warning("⚠️ 请至少为一项产品填写大于 0 的到货数量后再提交。")
+                        else:
+                            supabase.table("stock_arrivals").insert(rows_to_insert).execute()
+                            st.success(f"✅ 已成功批量录入 {len(rows_to_insert)} 项产品的到货记录，上方可用库存已全部自动更新！")
+                            st.rerun()
+
 
         st.markdown("**📋 历次到货历史流水表（管理员可直接双击修改数量或删行后保存）**")
         if arrivals_list:
