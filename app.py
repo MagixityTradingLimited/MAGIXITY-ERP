@@ -595,16 +595,21 @@ with tabs[0]:
         selected_cw_label = st.selectbox("选择玻璃幕墙 (Curtain Wall)", list(cw_display_options.keys()))
         cw_clean_name, cw_price = cw_display_options[selected_cw_label]
 
-        st.markdown("#### 4. 门窗升级 (Glass Sliding & Opening Doors and Windows)")
+        st.markdown("#### 4. 门窗升级 (Doors & Windows - 全系门窗均分黑白两色)")
         col_d1, col_d2 = st.columns(2)
         with col_d1:
-            qty_steel_door = st.number_input("Steel Single Door ($450)", min_value=0, value=0)
-            qty_single_door = st.number_input("Glass Door - Single Opening ($999)", min_value=0, value=0)
-            qty_double_door = st.number_input("Glass Door - Double Opening ($1,499)", min_value=0, value=0)
+            qty_steel_door_b = st.number_input("Steel Single Door - Black ($450)", min_value=0, value=0)
+            qty_single_door_b = st.number_input("Glass Door (Single Opening) - Black ($999)", min_value=0, value=0)
+            qty_double_door_b = st.number_input("Glass Door (Double Opening) - Black ($1,499)", min_value=0, value=0)
+            qty_sliding_door_b = st.number_input("Glass Door (Sliding Door) - Black ($1,499)", min_value=0, value=0)
+            qty_win_black = st.number_input("Double Sliding Windows - Black ($250)", min_value=0, value=0)
         with col_d2:
-            qty_sliding_door = st.number_input("Glass Door - Sliding Door ($1,499)", min_value=0, value=0)
-            qty_win_white = st.number_input("Double Sliding Windows White ($250)", min_value=0, value=0)
-            qty_win_black = st.number_input("Double Sliding Windows Black ($250)", min_value=0, value=0)
+            qty_steel_door_w = st.number_input("Steel Single Door - White ($450)", min_value=0, value=0)
+            qty_single_door_w = st.number_input("Glass Door (Single Opening) - White ($999)", min_value=0, value=0)
+            qty_double_door_w = st.number_input("Glass Door (Double Opening) - White ($1,499)", min_value=0, value=0)
+            qty_sliding_door_w = st.number_input("Glass Door (Sliding Door) - White ($1,499)", min_value=0, value=0)
+            qty_win_white = st.number_input("Double Sliding Windows - White ($250)", min_value=0, value=0)
+
 
         st.markdown("#### 5. 内外装饰板与地板 (按平米计价 + 颜色选择)")
         col_cl1, col_cl2 = st.columns([1, 1.3])
@@ -737,18 +742,27 @@ with tabs[0]:
 
         if cw_price > 0:
             line_items.append({"desc": cw_clean_name, "qty": 1, "unit": cw_price, "total": cw_price})
-        if qty_steel_door > 0:
-            line_items.append({"desc": "Steel Single Door (Single Opening)", "qty": qty_steel_door, "unit": 450, "total": 450 * qty_steel_door})
-        if qty_single_door > 0:
-            line_items.append({"desc": "Glass Door (Single Opening)", "qty": qty_single_door, "unit": 999, "total": 999 * qty_single_door})
-        if qty_double_door > 0:
-            line_items.append({"desc": "Glass Door (Double Opening)", "qty": qty_double_door, "unit": 1499, "total": 1499 * qty_double_door})
-        if qty_sliding_door > 0:
-            line_items.append({"desc": "Glass Door (Sliding Door)", "qty": qty_sliding_door, "unit": 1499, "total": 1499 * qty_sliding_door})
-        if qty_win_white > 0:
-            line_items.append({"desc": "Double Sliding Windows White", "qty": qty_win_white, "unit": 250, "total": 250 * qty_win_white})
+        if qty_steel_door_b > 0:
+            line_items.append({"desc": "Steel Single Door (Single Opening) - Black", "qty": qty_steel_door_b, "unit": 450, "total": 450 * qty_steel_door_b})
+        if qty_steel_door_w > 0:
+            line_items.append({"desc": "Steel Single Door (Single Opening) - White", "qty": qty_steel_door_w, "unit": 450, "total": 450 * qty_steel_door_w})
+        if qty_single_door_b > 0:
+            line_items.append({"desc": "Glass Door (Single Opening) - Black", "qty": qty_single_door_b, "unit": 999, "total": 999 * qty_single_door_b})
+        if qty_single_door_w > 0:
+            line_items.append({"desc": "Glass Door (Single Opening) - White", "qty": qty_single_door_w, "unit": 999, "total": 999 * qty_single_door_w})
+        if qty_double_door_b > 0:
+            line_items.append({"desc": "Glass Door (Double Opening) - Black", "qty": qty_double_door_b, "unit": 1499, "total": 1499 * qty_double_door_b})
+        if qty_double_door_w > 0:
+            line_items.append({"desc": "Glass Door (Double Opening) - White", "qty": qty_double_door_w, "unit": 1499, "total": 1499 * qty_double_door_w})
+        if qty_sliding_door_b > 0:
+            line_items.append({"desc": "Glass Door (Sliding Door) - Black", "qty": qty_sliding_door_b, "unit": 1499, "total": 1499 * qty_sliding_door_b})
+        if qty_sliding_door_w > 0:
+            line_items.append({"desc": "Glass Door (Sliding Door) - White", "qty": qty_sliding_door_w, "unit": 1499, "total": 1499 * qty_sliding_door_w})
         if qty_win_black > 0:
-            line_items.append({"desc": "Double Sliding Windows Black", "qty": qty_win_black, "unit": 250, "total": 250 * qty_win_black})
+            line_items.append({"desc": "Double Sliding Windows - Black", "qty": qty_win_black, "unit": 250, "total": 250 * qty_win_black})
+        if qty_win_white > 0:
+            line_items.append({"desc": "Double Sliding Windows - White", "qty": qty_win_white, "unit": 250, "total": 250 * qty_win_white})
+
         if sqm_ceiling > 0:
             line_items.append({"desc": f"Interior Ceiling Lining - {en_ceiling} ({sqm_ceiling:g} sqm)", "qty": sqm_ceiling, "unit": 30, "total": 30 * sqm_ceiling})
         if sqm_int_wall > 0:
