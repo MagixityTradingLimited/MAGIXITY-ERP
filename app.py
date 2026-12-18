@@ -77,18 +77,41 @@ ALL_INVENTORY_SYNC_ITEMS = (
     + list(KIT_CATALOG.keys())
 )
 
+# ================= Xero OAuth 2.0 完整接口地址拼接（防截断） =================
+XERO_AUTH_BASE = "".join(["https://", "xero.com", "/identity/connect/authorize?"])
+XERO_TOKEN_URL = "".join(["https://", "xero.com", "/connect/token"])
+XERO_CONN_URL = "".join(["https://", "xero.com", "/connections"])
+XERO_INV_URL = "".join(["https://", "xero.com", "/api.xro/2.0/Invoices"])
+
 # ================= 1. 初始化云端数据库连接 =================
 def clean_ascii(val: str) -> str:
     return "".join(ch for ch in str(val).strip() if 32 <= ord(ch) <= 126)
 
 @st.cache_resource
+def init_supabase() -> Client:
+    raw_url = "".join(["https://", "czcvemmnykcndhxmxzrt", ".supabase.co"])
+    raw_key = clean_ascii(st.secrets.get("SUPABASE_KEY", ""))
+    return create_client(raw_url, raw_key)
+
+supabase = None
+cloud_connected = False
+try:
+    supabase = init_supabase()
+    cloud_connected = True
+except Exception:
+    pass
+
+# ================= 2. 捕获 Xero OAuth 2.0 首次授权回调 (?code=...) =================
+xero_cid = clean_ascii(st.secrets.get("XERO_CLIENT_ID", ""))
+xero_csec = clean_ascii(st.secrets.get("XERO_CLIENT_SECRET", ""))
+xero_redirect = clean_ascii(st.secrets.get("XERO_REDIRECT_URI", "")).rstrip("/")
+xero_configured = bool(xero_cid and xero_csec and xero_redirect)
+
 if "code" in st.query_params and xero_configured:
     auth_code = st.query_params["code"]
     try:
-        token_url = "https://" + "xero.com"
-        conn_url = "https://" + "xero.com"
         token_resp = requests.post(
-            token_url,
+            XERO_TOKEN_URL,
             data={
                 "grant_type": "authorization_code",
                 "code": auth_code,
@@ -102,7 +125,7 @@ if "code" in st.query_params and xero_configured:
             acc_tok = t_data.get("access_token", "")
             ref_tok = t_data.get("refresh_token", "")
             conn_resp = requests.get(
-                conn_url,
+                XERO_CONN_URL,
                 headers={"Authorization": f"Bearer {acc_tok}", "Accept": "application/json"},
                 timeout=15,
             )
@@ -182,18 +205,15 @@ def get_xero_auth_url() -> str:
         "scope": "offline_access accounting.transactions.read accounting.contacts.read",
         "state": "magixity_erp_auth",
     }
-    auth_base = "https://" + "xero.com?"
-    return auth_base + urllib.parse.urlencode(params)
+    return XERO_AUTH_BASE + urllib.parse.urlencode(params)
 
 @st.cache_data(ttl=180)
 def fetch_xero_invoices_oauth(client_id: str, client_secret: str, refresh_token: str, tenant_id: str):
     if not refresh_token or not tenant_id:
         return None, "NEED_AUTH"
     try:
-        token_url = "https://" + "xero.com"
-        inv_url = "https://" + "xero.com"
         ref_resp = requests.post(
-            token_url,
+            XERO_TOKEN_URL,
             data={
                 "grant_type": "refresh_token",
                 "refresh_token": refresh_token,
@@ -227,7 +247,7 @@ def fetch_xero_invoices_oauth(client_id: str, client_secret: str, refresh_token:
             "Accept": "application/json",
         }
         inv_resp = requests.get(
-            inv_url,
+            XERO_INV_URL,
             headers=headers,
             params={"where": 'Type=="ACCREC" AND Status!="DELETED" AND Status!="VOIDED"'},
             timeout=20,
@@ -239,31 +259,6 @@ def fetch_xero_invoices_oauth(client_id: str, client_secret: str, refresh_token:
     except Exception as e:
         return None, f"连接 Xero 异常: {e}"
 
-                        "id": 1,
-                        "refresh_token": new_refresh_token,
-                        "tenant_id": tenant_id,
-                        "updated_at": nz_now.isoformat(),
-                    }).execute()
-                except Exception:
-                    pass
-
-        headers = {
-            "Authorization": f"Bearer {new_access_token}",
-            "Xero-tenant-id": tenant_id,
-            "Accept": "application/json",
-        }
-        inv_resp = requests.get(
-            "https://xero.com",
-            headers=headers,
-            params={"where": 'Type=="ACCREC" AND Status!="DELETED" AND Status!="VOIDED"'},
-            timeout=20,
-        )
-        if inv_resp.status_code != 200:
-            return None, f"读取 Xero 发票失败 ({inv_resp.status_code}): {inv_resp.text}"
-
-        return inv_resp.json().get("Invoices", []), None
-    except Exception as e:
-        return None, f"连接 Xero 异常: {e}"
 
 # ================= 6. 加载业务数据表 =================
 def get_fallback_data():
