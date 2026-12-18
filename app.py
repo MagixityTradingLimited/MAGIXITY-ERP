@@ -1528,7 +1528,7 @@ with tabs[inv_tab_idx]:
     )
 
     with st.expander("📂 展开管理：历次到货批次明细（新增 / 修改 / 删除每次到货数量，自动重算上方可用库存）", expanded=False):
-               if is_admin:
+        if is_admin:
             with st.form("form_add_arrival_batch", clear_on_submit=True):
                 st.markdown("**➕ 批量录入新到货批次（填好日期与柜号后，在下方对应产品栏直接填数量即可）**")
                 ac1, ac2, ac3, ac4 = st.columns([1.1, 1.3, 1.3, 1.8])
