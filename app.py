@@ -82,13 +82,13 @@ def clean_ascii(val: str) -> str:
     return "".join(ch for ch in str(val).strip() if 32 <= ord(ch) <= 126)
 
 @st.cache_resource
-def init_supabase() -> Client:
-    raw_url = "https://" + "czcvemmnykcndhxmxzrt" + ".supabase.co"
-    raw_key = clean_ascii(st.secrets.get("SUPABASE_KEY", ""))
-    return create_client(raw_url, raw_key)
-
+if "code" in st.query_params and xero_configured:
+    auth_code = st.query_params["code"]
+    try:
+        token_url = "https://" + "xero.com"
+        conn_url = "https://" + "xero.com"
         token_resp = requests.post(
-            "https://xero.com",
+            token_url,
             data={
                 "grant_type": "authorization_code",
                 "code": auth_code,
@@ -102,25 +102,7 @@ def init_supabase() -> Client:
             acc_tok = t_data.get("access_token", "")
             ref_tok = t_data.get("refresh_token", "")
             conn_resp = requests.get(
-                "https://xero.com",
-                headers={"Authorization": f"Bearer {acc_tok}", "Accept": "application/json"},
-                timeout=15,
-            )
-
-            data={
-                "grant_type": "authorization_code",
-                "code": auth_code,
-                "redirect_uri": xero_redirect,
-            },
-            auth=(xero_cid, xero_csec),
-            timeout=15,
-        )
-        if token_resp.status_code == 200:
-            t_data = token_resp.json()
-            acc_tok = t_data.get("access_token", "")
-            ref_tok = t_data.get("refresh_token", "")
-            conn_resp = requests.get(
-                "https://xero.com",
+                conn_url,
                 headers={"Authorization": f"Bearer {acc_tok}", "Accept": "application/json"},
                 timeout=15,
             )
@@ -200,15 +182,18 @@ def get_xero_auth_url() -> str:
         "scope": "offline_access accounting.transactions.read accounting.contacts.read",
         "state": "magixity_erp_auth",
     }
-    return "https://xero.com?" + urllib.parse.urlencode(params)
+    auth_base = "https://" + "xero.com?"
+    return auth_base + urllib.parse.urlencode(params)
 
 @st.cache_data(ttl=180)
 def fetch_xero_invoices_oauth(client_id: str, client_secret: str, refresh_token: str, tenant_id: str):
     if not refresh_token or not tenant_id:
         return None, "NEED_AUTH"
     try:
+        token_url = "https://" + "xero.com"
+        inv_url = "https://" + "xero.com"
         ref_resp = requests.post(
-            "https://xero.com",
+            token_url,
             data={
                 "grant_type": "refresh_token",
                 "refresh_token": refresh_token,
@@ -228,6 +213,32 @@ def fetch_xero_invoices_oauth(client_id: str, client_secret: str, refresh_token:
             if cloud_connected:
                 try:
                     supabase.table("xero_auth").upsert({
+                        "id": 1,
+                        "refresh_token": new_refresh_token,
+                        "tenant_id": tenant_id,
+                        "updated_at": nz_now.isoformat(),
+                    }).execute()
+                except Exception:
+                    pass
+
+        headers = {
+            "Authorization": f"Bearer {new_access_token}",
+            "Xero-tenant-id": tenant_id,
+            "Accept": "application/json",
+        }
+        inv_resp = requests.get(
+            inv_url,
+            headers=headers,
+            params={"where": 'Type=="ACCREC" AND Status!="DELETED" AND Status!="VOIDED"'},
+            timeout=20,
+        )
+        if inv_resp.status_code != 200:
+            return None, f"读取 Xero 发票失败 ({inv_resp.status_code}): {inv_resp.text}"
+
+        return inv_resp.json().get("Invoices", []), None
+    except Exception as e:
+        return None, f"连接 Xero 异常: {e}"
+
                         "id": 1,
                         "refresh_token": new_refresh_token,
                         "tenant_id": tenant_id,
