@@ -1038,8 +1038,7 @@ with tabs[0]:
                 "TaxType": "15% GST on Income"
             })
         xero_df = pd.DataFrame(xero_rows)
-
-             clean_cust_upper = (cust_name.strip() or "CUSTOMER").upper()
+        clean_cust_upper = (cust_name.strip() or "CUSTOMER").upper()
         prefix_code = "QU" if "QUOTATION" in doc_type else "INV"
         archive_filename = f"{prefix_code}{date_code}-{clean_cust_upper}-{size_prefix}"
         safe_file_slug = re.sub(r'[\\/*?:"<>|]', "", archive_filename)
