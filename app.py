@@ -73,7 +73,8 @@ ROOFING_CATALOG = {
 KIT_CATALOG = {
     "Bathroom Setup (Shower, Basin, Toilet, 1 Light, 2 Power Points)": 2800,
     "Electrical Kit (1 Light, 3 Power Points, 1 Switch Box, 1 Caravan Connector)": 1999,
-    "Rainwater Gutter System": 240,
+    "Rainwater Gutter System - Black": 240,
+    "Rainwater Gutter System - White": 240,
 }
 
 CABIN_STOCK_ITEMS = [
@@ -681,7 +682,12 @@ with tabs[0]:
                 extra_lights_qty = st.number_input("额外增加灯具 Extra Lights (+$150/个)", min_value=0, value=0, step=1)
             with col_el2:
                 extra_sockets_qty = st.number_input("额外增加插座 Extra Power Points (+$120/个)", min_value=0, value=0, step=1)
-
+            col_gt1, col_gt2 = st.columns(2)
+            with col_gt1:
+            qty_gutter_b = st.number_input("雨水槽 Rainwater Gutter - Black ($240/套)", min_value=0, value=0, step=1)
+            with col_gt2:
+            qty_gutter_w = st.number_input("雨水槽 Rainwater Gutter - White ($240/套)", min_value=0, value=0, step=1)
+        
         st.markdown("#### 7. 运费、自定义附加项与折扣")
         if "custom_addons" not in st.session_state:
             st.session_state.custom_addons = []
@@ -727,8 +733,8 @@ with tabs[0]:
             st.session_state.custom_addons.append({"name": "", "price": 0.0, "qty": 1})
             st.rerun()
 
-        delivery_fee = st.number_input("吊车/卡车运费 Delivery Fee (NZD, 不含税)", value=3500.0, step=50.0)
-        
+        delivery_fee = st.number_input("吊车/卡车运费 Delivery Fee (NZD, 不含税)", min_value=0.0, value=0.0, step=50.0)
+    
         col_d_pct, col_dep = st.columns(2)
         with col_d_pct:
             max_disc = 20 if is_admin else 5
