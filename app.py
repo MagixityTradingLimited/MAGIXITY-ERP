@@ -103,14 +103,6 @@ ALL_INVENTORY_SYNC_ITEMS = (
     + ELECTRICAL_ADDON_STOCK_ITEMS
 )
 
-    list(STANDARD_CABIN_CATALOG.keys())
-    + list(CURTAIN_WALL_CATALOG.keys())
-    + list(DOOR_WINDOW_CATALOG.keys())
-    + list(LINING_FLOORING_CATALOG.keys())
-    + list(ROOFING_CATALOG.keys())
-    + list(KIT_CATALOG.keys())
-)
-
 # ================= Xero OAuth 2.0 完整接口地址拼接（防截断） =================
 XERO_AUTH_BASE = "https://" + "lo" + "gin." + "xe" + "ro.com" + "/identity/connect/authorize?"
 XERO_TOKEN_URL = "https://" + "iden" + "tity." + "xe" + "ro.com" + "/connect/token"
