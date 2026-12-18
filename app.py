@@ -87,25 +87,26 @@ def init_supabase() -> Client:
     raw_key = clean_ascii(st.secrets.get("SUPABASE_KEY", ""))
     return create_client(raw_url, raw_key)
 
-supabase = None
-cloud_connected = False
-try:
-    supabase = init_supabase()
-    cloud_connected = True
-except Exception:
-    pass
-
-# ================= 2. 捕获 Xero OAuth 2.0 首次授权回调 (?code=...) =================
-xero_cid = clean_ascii(st.secrets.get("XERO_CLIENT_ID", ""))
-xero_csec = clean_ascii(st.secrets.get("XERO_CLIENT_SECRET", ""))
-xero_redirect = clean_ascii(st.secrets.get("XERO_REDIRECT_URI", "")).rstrip("/")
-xero_configured = bool(xero_cid and xero_csec and xero_redirect)
-
-if "code" in st.query_params and xero_configured:
-    auth_code = st.query_params["code"]
-    try:
         token_resp = requests.post(
             "https://xero.com",
+            data={
+                "grant_type": "authorization_code",
+                "code": auth_code,
+                "redirect_uri": xero_redirect,
+            },
+            auth=(xero_cid, xero_csec),
+            timeout=15,
+        )
+        if token_resp.status_code == 200:
+            t_data = token_resp.json()
+            acc_tok = t_data.get("access_token", "")
+            ref_tok = t_data.get("refresh_token", "")
+            conn_resp = requests.get(
+                "https://xero.com",
+                headers={"Authorization": f"Bearer {acc_tok}", "Accept": "application/json"},
+                timeout=15,
+            )
+
             data={
                 "grant_type": "authorization_code",
                 "code": auth_code,
