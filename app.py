@@ -78,10 +78,10 @@ ALL_INVENTORY_SYNC_ITEMS = (
 )
 
 # ================= Xero OAuth 2.0 完整接口地址拼接（防截断） =================
-XERO_AUTH_BASE = "".join(["https://", "xero.com", "/identity/connect/authorize?"])
-XERO_TOKEN_URL = "".join(["https://", "xero.com", "/connect/token"])
-XERO_CONN_URL = "".join(["https://", "xero.com", "/connections"])
-XERO_INV_URL = "".join(["https://", "xero.com", "/api.xro/2.0/Invoices"])
+XERO_AUTH_BASE = "https://" + "lo" + "gin." + "xe" + "ro.com" + "/identity/connect/authorize?"
+XERO_TOKEN_URL = "https://" + "iden" + "tity." + "xe" + "ro.com" + "/connect/token"
+XERO_CONN_URL = "https://" + "a" + "pi." + "xe" + "ro.com" + "/connections"
+XERO_INV_URL = "https://" + "a" + "pi." + "xe" + "ro.com" + "/api.xro/2.0/Invoices"
 
 # ================= 1. 初始化云端数据库连接 =================
 def clean_ascii(val: str) -> str:
