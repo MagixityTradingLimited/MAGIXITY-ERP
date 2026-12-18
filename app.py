@@ -26,12 +26,18 @@ STANDARD_CABIN_CATALOG = {
 }
 
 CURTAIN_WALL_CATALOG = {
-    "1m Curtain Wall (Includes 1 Window)": 999,
-    "3m Curtain Wall (Includes 1 Window)": 1899,
-    "4m Curtain Wall (Includes 1 Opening Glass Double Door)": 2899,
-    "6m Curtain Wall (Includes 1 Double Door & 2 Windows)": 4899,
-    "6m Curtain Wall (Frameless Glass)": 3499,
+    "1m Curtain Wall (Includes 1 Window) - Black": 999,
+    "1m Curtain Wall (Includes 1 Window) - White": 999,
+    "3m Curtain Wall (Includes 1 Window) - Black": 1899,
+    "3m Curtain Wall (Includes 1 Window) - White": 1899,
+    "4m Curtain Wall (Includes 1 Opening Glass Double Door) - Black": 2899,
+    "4m Curtain Wall (Includes 1 Opening Glass Double Door) - White": 2899,
+    "6m Curtain Wall (Includes 1 Double Door & 2 Windows) - Black": 4899,
+    "6m Curtain Wall (Includes 1 Double Door & 2 Windows) - White": 4899,
+    "6m Curtain Wall (Frameless Glass) - Black": 3499,
+    "6m Curtain Wall (Frameless Glass) - White": 3499,
 }
+
 
 DOOR_WINDOW_CATALOG = {
     "Steel Single Door (Single Opening)": 450,
@@ -589,11 +595,28 @@ with tabs[0]:
         size_prefix = STANDARD_CABIN_CATALOG[primary_cabin["model"]]["size"]
 
         st.markdown("#### 3. 玻璃幕墙升级 (Curtain Wall Options)")
-        cw_display_options = {"None (无玻璃幕墙)": ("", 0)}
-        for cw_name, cw_val in CURTAIN_WALL_CATALOG.items():
-            cw_display_options[f"{cw_name} - ${cw_val:,}"] = (cw_name, cw_val)
-        selected_cw_label = st.selectbox("选择玻璃幕墙 (Curtain Wall)", list(cw_display_options.keys()))
-        cw_clean_name, cw_price = cw_display_options[selected_cw_label]
+        cw_base_prices = {
+            "None (无玻璃幕墙)": 0,
+            "1m Curtain Wall (Includes 1 Window)": 999,
+            "3m Curtain Wall (Includes 1 Window)": 1899,
+            "4m Curtain Wall (Includes 1 Opening Glass Double Door)": 2899,
+            "6m Curtain Wall (Includes 1 Double Door & 2 Windows)": 4899,
+            "6m Curtain Wall (Frameless Glass)": 3499,
+        }
+        col_cw1, col_cw2, col_cw3 = st.columns([2.4, 1.3, 0.9])
+        with col_cw1:
+            sel_cw_base = st.selectbox(
+                "选择玻璃幕墙款式",
+                list(cw_base_prices.keys()),
+                format_func=lambda x: x if cw_base_prices[x] == 0 else f"{x} - ${cw_base_prices[x]:,}"
+            )
+        with col_cw2:
+            sel_cw_color = st.selectbox("幕墙框架颜色", ["Black (黑色)", "White (白色)"], key="cw_frame_color")
+        with col_cw3:
+            qty_cw = st.number_input("幕墙数量", min_value=1, value=1, step=1, key="cw_qty_input")
+
+        cw_price = cw_base_prices[sel_cw_base]
+        cw_clean_name = f"{sel_cw_base} - {sel_cw_color.split(' (')[0]}" if cw_price > 0 else ""
 
         st.markdown("#### 4. 门窗升级 (Doors & Windows - 全系门窗均分黑白两色)")
         col_d1, col_d2 = st.columns(2)
@@ -741,7 +764,7 @@ with tabs[0]:
             })
 
         if cw_price > 0:
-            line_items.append({"desc": cw_clean_name, "qty": 1, "unit": cw_price, "total": cw_price})
+            line_items.append({"desc": cw_clean_name, "qty": qty_cw, "unit": cw_price, "total": cw_price * qty_cw})
         if qty_steel_door_b > 0:
             line_items.append({"desc": "Steel Single Door (Single Opening) - Black", "qty": qty_steel_door_b, "unit": 450, "total": 450 * qty_steel_door_b})
         if qty_steel_door_w > 0:
