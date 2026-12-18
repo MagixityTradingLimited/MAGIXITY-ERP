@@ -46,6 +46,7 @@ LINING_FLOORING_CATALOG = {
     "Interior Ceiling Lining (sqm)": 30,
     "Interior Wall Lining - Wainscoting (sqm)": 30,
     "Exterior Wall Lining - Wainscoting (sqm)": 30,
+    "Exterior Wall Lining - Black & White Marble Promo (sqm)": 28,
     "SPC Flooring - Stone Plastic Composite (sqm)": 35,
 }
 
@@ -66,9 +67,42 @@ ROOFING_CATALOG = {
 KIT_CATALOG = {
     "Bathroom Setup (Shower, Basin, Toilet, 1 Light, 2 Power Points)": 2800,
     "Electrical Kit (1 Light, 3 Power Points, 1 Switch Box, 1 Caravan Connector)": 1999,
+    "Rainwater Gutter System": 240,
 }
 
+CABIN_STOCK_ITEMS = [
+    f"{m} - {c}"
+    for m in STANDARD_CABIN_CATALOG.keys()
+    for c in ["Black", "White"]
+]
+
+LINING_STOCK_ITEMS = [
+    "Interior Ceiling Lining - Gloss White (sqm)",
+    "Interior Wall Lining - White (sqm)",
+    "Interior Wall Lining - Yellow (sqm)",
+    "Interior Wall Lining - Blue (sqm)",
+    "Exterior Wall Lining - Light Grey Brick Pattern (sqm)",
+    "Exterior Wall Lining - Oak Woodgrain (sqm)",
+    "Exterior Wall Lining - Black & White Marble Pattern (sqm)",
+    "SPC Flooring - Light Grey Woodgrain (sqm)",
+    "SPC Flooring - Oak Woodgrain (sqm)",
+]
+
+ELECTRICAL_ADDON_STOCK_ITEMS = [
+    "Electrical Upgrade - Extra Light",
+    "Electrical Upgrade - Extra Power Point",
+]
+
 ALL_INVENTORY_SYNC_ITEMS = (
+    CABIN_STOCK_ITEMS
+    + list(CURTAIN_WALL_CATALOG.keys())
+    + list(DOOR_WINDOW_CATALOG.keys())
+    + LINING_STOCK_ITEMS
+    + list(ROOFING_CATALOG.keys())
+    + list(KIT_CATALOG.keys())
+    + ELECTRICAL_ADDON_STOCK_ITEMS
+)
+
     list(STANDARD_CABIN_CATALOG.keys())
     + list(CURTAIN_WALL_CATALOG.keys())
     + list(DOOR_WINDOW_CATALOG.keys())
@@ -1155,102 +1189,179 @@ inv_tab_idx = 2 if is_admin else 1
 proj_tab_idx = 3 if is_admin else 2
 crm_tab_idx = 4 if is_admin else 3
 
-# --- 模块 2：最新 31 个报价实物单项库存 & 批次在途追踪 ---
+# --- 模块 2：全自动进销存联动看板（可用库存 = 累计到货 - 已交付消耗） ---
 with tabs[inv_tab_idx]:
-    st.subheader("📦 Silverdale 现货库存 & 批次在途追踪（与最新 Excel 全部 31 个实物单项同步）")
-    col_s1, col_s2 = st.columns([1.6, 3])
-    with col_s1:
-        if is_admin and st.button("🔄 一键同步最新 31 个实物单项（自动清理已下架旧款）"):
-            valid_set = set(ALL_INVENTORY_SYNC_ITEMS)
-            existing_map = {}
-            if not df_inv.empty:
-                for _, r in df_inv.iterrows():
-                    m_key = str(r["型号 Model"]).strip()
-                    if m_key in valid_set:
-                        existing_map[m_key] = {
-                            "in_stock": int(r["现货数量 In Stock"] or 0),
-                            "in_transit": int(r["在途数量 In Transit"] or 0),
-                            "container": str(r["货柜号 Container"] or "").strip(),
-                            "eta": str(r["预计到港 ETA"] or "").strip(),
-                        }
+    st.subheader("📦 Silverdale 实时库存总览（自动计算：可用库存 = 累计到货 - 已交付项目安装数）")
+    st.caption("💡 第一列【目前可用库存】与第二列【累计到货总数】均为系统自动核算（不可手动篡改）。如需录入新到货柜，请展开下方的【历次到货批次明细】进行添加或编辑。")
 
-            synced_payload = []
-            for m_name in ALL_INVENTORY_SYNC_ITEMS:
-                prev = existing_map.get(m_name, {"in_stock": 0, "in_transit": 0, "container": "", "eta": ""})
-                synced_payload.append({
-                    "model": m_name,
-                    "in_stock": prev["in_stock"],
-                    "in_transit": prev["in_transit"],
-                    "container": prev["container"],
-                    "eta": prev["eta"],
-                })
+    arrivals_list = []
+    if cloud_connected:
+        try:
+            arr_res = supabase.table("stock_arrivals").select("*").order("arrival_date", desc=True).execute()
+            arrivals_list = arr_res.data or []
+        except Exception as arr_err:
+            st.warning(f"⚠️ 请确认已在 Supabase 创建 stock_arrivals 表：{arr_err}")
 
-            if cloud_connected:
-                supabase.table("inventory").delete().neq("id", -1).execute()
-                supabase.table("inventory").insert(synced_payload).execute()
-                st.success(f"✅ 已按最新价格表精准同步全部 {len(synced_payload)} 个实物单项，并自动移除了已下架款！")
-                st.rerun()
-            else:
-                st.error("当前云端数据库未连接，请先核对 Secrets 里的 SUPABASE_KEY。")
-    with col_s2:
-        st.caption("💡 提示：板材与地板（带 sqm 标记）按平方米填库存，其余箱房、幕墙、门窗、屋顶、套件均按套/件填库存。多柜在途可用逗号分隔柜号。")
+    arrived_sum_map = {m: 0 for m in ALL_INVENTORY_SYNC_ITEMS}
+    arrival_history_map = {m: [] for m in ALL_INVENTORY_SYNC_ITEMS}
 
-    display_inv = df_inv[["型号 Model", "现货数量 In Stock", "在途数量 In Transit", "货柜号 Container", "预计到港 ETA"]].copy()
-    edited_inv = st.data_editor(
-        display_inv,
-        num_rows="dynamic" if is_admin else "fixed",
+    for a_row in arrivals_list:
+        m_key = str(a_row.get("model", "")).strip()
+        q_val = int(a_row.get("quantity") or 0)
+        d_val = str(a_row.get("arrival_date") or "").strip()
+        c_val = str(a_row.get("container") or "").strip()
+        if m_key in arrived_sum_map:
+            arrived_sum_map[m_key] += q_val
+            c_tag = f" [{c_val}]" if c_val else ""
+            arrival_history_map[m_key].append(f"{d_val}: +{q_val}{c_tag}")
+
+    delivered_sum_map = {m: 0 for m in ALL_INVENTORY_SYNC_ITEMS}
+    if not df_proj.empty:
+        for _, p_row in df_proj.iterrows():
+            main_m = str(p_row.get("model", "")).strip()
+            main_q = int(p_row.get("quantity") or 0)
+            if main_m in delivered_sum_map:
+                delivered_sum_map[main_m] += main_q
+            elif f"{main_m} - Black" in delivered_sum_map:
+                delivered_sum_map[f"{main_m} - Black"] += main_q
+
+            notes_txt = str(p_row.get("notes") or "")
+            if "选配:" in notes_txt:
+                addon_part = notes_txt.split("选配:", 1)[1].split("|")[0].strip()
+                for token in addon_part.split(","):
+                    tk = token.strip()
+                    qty_match = re.search(r"\(x(\d+)\)$", tk)
+                    if qty_match:
+                        ad_q = int(qty_match.group(1))
+                        ad_name = tk[:qty_match.start()].strip()
+                    else:
+                        ad_q = 1
+                        ad_name = tk
+                    if ad_name in delivered_sum_map:
+                        delivered_sum_map[ad_name] += ad_q
+
+    summary_rows = []
+    for m_name in ALL_INVENTORY_SYNC_ITEMS:
+        tot_arr = arrived_sum_map.get(m_name, 0)
+        tot_deliv = delivered_sum_map.get(m_name, 0)
+        avail_qty = tot_arr - tot_deliv
+        hist_str = " | ".join(arrival_history_map[m_name]) if arrival_history_map[m_name] else "暂无到货记录"
+        summary_rows.append({
+            "目前可用库存 (Available)": avail_qty,
+            "累计到货总数 (Total Arrived)": tot_arr,
+            "历次每次到货记录 (Arrival History)": hist_str,
+            "产品 / 配件单项 (Model)": m_name,
+            "已交付/安装消耗 (Installed)": tot_deliv,
+        })
+
+    df_stock_summary = pd.DataFrame(summary_rows)
+    st.dataframe(
+        df_stock_summary,
         use_container_width=True,
-        disabled=not is_admin,
-        key="main_inventory_editor",
+        hide_index=True,
         column_config={
-            "型号 Model": st.column_config.TextColumn("产品/配件单项 Model", required=True, width="large"),
-            "现货数量 In Stock": st.column_config.NumberColumn("现货数量 (件/套/sqm)", min_value=0, step=1, default=0),
-            "在途数量 In Transit": st.column_config.NumberColumn("在途总数量", min_value=0, step=1, default=0),
-            "货柜号 Container": st.column_config.TextColumn("在途货柜号 / 批次", help="多条货柜可用逗号分隔", default=""),
-            "预计到港 ETA": st.column_config.TextColumn("预计到港 ETA", help="格式: YYYY-MM-DD", default=""),
+            "目前可用库存 (Available)": st.column_config.NumberColumn("1️⃣ 目前可用库存", format="%d", help="自动计算 = 累计到货总数 - 已交付项目安装数"),
+            "累计到货总数 (Total Arrived)": st.column_config.NumberColumn("2️⃣ 累计到货总数", format="%d", help="自动汇总下方历次到货记录总和"),
+            "历次每次到货记录 (Arrival History)": st.column_config.TextColumn("3️⃣ 历次每次到货记录（展开下方菜单管理）", width="large"),
+            "产品 / 配件单项 (Model)": st.column_config.TextColumn("产品 / 配件单项", width="medium"),
+            "已交付/安装消耗 (Installed)": st.column_config.NumberColumn("已交付安装总数", format="%d"),
         }
     )
-    
-    if is_admin and st.button("💾 保存库存修改到云端数据库", type="primary"):
-        if cloud_connected:
-            clean_inv = edited_inv.dropna(subset=["型号 Model"]).copy()
-            clean_inv["型号 Model"] = clean_inv["型号 Model"].astype(str).str.strip()
-            clean_inv = clean_inv[clean_inv["型号 Model"] != ""]
 
-            supabase.table("inventory").delete().neq("id", -1).execute()
-            if not clean_inv.empty:
-                records_to_insert = []
-                for _, r in clean_inv.iterrows():
-                    records_to_insert.append({
-                        "model": str(r["型号 Model"]).strip(),
-                        "in_stock": int(r["现货数量 In Stock"] or 0),
-                        "in_transit": int(r["在途数量 In Transit"] or 0),
-                        "container": str(r["货柜号 Container"] or "").strip(),
-                        "eta": str(r["预计到港 ETA"] or "").strip(),
-                    })
-                supabase.table("inventory").insert(records_to_insert).execute()
-            st.success("✅ 库存修改已永久保存至云端！")
-            st.rerun()
+    with st.expander("📂 展开管理：历次到货批次明细（新增 / 修改 / 删除每次到货数量，自动重算上方可用库存）", expanded=False):
+        if is_admin:
+            with st.form("form_add_arrival_batch", clear_on_submit=True):
+                st.markdown("**➕ 录入新到货批次**")
+                ac1, ac2, ac3, ac4 = st.columns([1.1, 2.3, 0.9, 1.3])
+                with ac1:
+                    new_arr_date = st.date_input("到货日期", value=nz_now.date())
+                with ac2:
+                    new_arr_model = st.selectbox("到货产品单项", ALL_INVENTORY_SYNC_ITEMS)
+                with ac3:
+                    new_arr_qty = st.number_input("本次到货数量", min_value=1, step=1, value=1)
+                with ac4:
+                    new_arr_container = st.text_input("货柜号 / 批次", placeholder="如: FFAU7196428")
+                new_arr_notes = st.text_input("到货备注（选填）", placeholder="如: 10月上海发运第一批现货")
+
+                if st.form_submit_button("✅ 确认录入本批到货", type="primary"):
+                    if cloud_connected:
+                        supabase.table("stock_arrivals").insert({
+                            "arrival_date": new_arr_date.isoformat(),
+                            "model": new_arr_model,
+                            "quantity": int(new_arr_qty),
+                            "container": new_arr_container.strip(),
+                            "notes": new_arr_notes.strip(),
+                        }).execute()
+                        st.success(f"✅ 已录入到货：{new_arr_model} +{new_arr_qty}，上方库存已自动更新！")
+                        st.rerun()
+
+        st.markdown("**📋 历次到货历史流水表（管理员可直接双击修改数量或删行后保存）**")
+        if arrivals_list:
+            df_arr_edit = pd.DataFrame(arrivals_list)[["arrival_date", "model", "quantity", "container", "notes"]].rename(columns={
+                "arrival_date": "到货日期",
+                "model": "产品单项",
+                "quantity": "到货数量",
+                "container": "货柜号",
+                "notes": "备注",
+            })
         else:
-            st.error("当前云端数据库未连接，请先核对 Secrets 里的 SUPABASE_KEY。")
-    
+            df_arr_edit = pd.DataFrame(columns=["到货日期", "产品单项", "到货数量", "货柜号", "备注"])
+
+        edited_arrivals = st.data_editor(
+            df_arr_edit,
+            num_rows="dynamic" if is_admin else "fixed",
+            use_container_width=True,
+            disabled=not is_admin,
+            key="arrival_history_editor",
+            column_config={
+                "到货日期": st.column_config.TextColumn("到货日期 (YYYY-MM-DD)", required=True),
+                "产品单项": st.column_config.SelectboxColumn("产品单项", options=ALL_INVENTORY_SYNC_ITEMS, required=True, width="large"),
+                "到货数量": st.column_config.NumberColumn("本次到货数量", min_value=1, step=1, required=True),
+                "货柜号": st.column_config.TextColumn("货柜号 / 批次"),
+                "备注": st.column_config.TextColumn("备注"),
+            }
+        )
+
+        if is_admin and st.button("💾 保存历次到货明细修改"):
+            if cloud_connected:
+                clean_arr = edited_arrivals.dropna(subset=["产品单项"]).copy()
+                supabase.table("stock_arrivals").delete().neq("id", -1).execute()
+                if not clean_arr.empty:
+                    payload_arr = []
+                    for _, r in clean_arr.iterrows():
+                        m_str = str(r["产品单项"]).strip()
+                        if m_str:
+                            payload_arr.append({
+                                "arrival_date": str(r["到货日期"] or nz_now.date().isoformat()).strip(),
+                                "model": m_str,
+                                "quantity": int(r["到货数量"] or 0),
+                                "container": str(r["货柜号"] or "").strip(),
+                                "notes": str(r["备注"] or "").strip(),
+                            })
+                    if payload_arr:
+                        supabase.table("stock_arrivals").insert(payload_arr).execute()
+                st.success("✅ 历次到货流水已更新，可用库存已自动重算！")
+                st.rerun()
+
     st.markdown("### 🚢 维运网货柜实时动态直达")
     c_num = st.text_input("输入要查询的货柜号 / 提单号", "FFAU7196428")
     st.link_button(f"🔍 前往维运网追踪货柜 [{c_num}] 船期与靠泊状态", "https://weiyun001.com")
 
-# --- 模块 3：已完成项目（供货 / 供货+安装）与 3 年质保追踪（自动关联 Xero 收款状态 + 扣库存） ---
+# --- 模块 3：已完成项目（供货 / 供货+安装）与 3 年质保追踪（与库存表全自动同步扣减） ---
 with tabs[proj_tab_idx]:
-    st.subheader("🛠️ 已交付项目清单 & 3 年质保期追踪（关联 Xero 付款状态 & 自动扣减库存）")
+    st.subheader("🛠️ 已交付项目清单 & 3 年质保期追踪（登记后自动从上方可用库存中扣除）")
 
-    cabin_choices = list(STANDARD_CABIN_CATALOG.keys())
+    cabin_choices = CABIN_STOCK_ITEMS
     addon_choices = (
         list(CURTAIN_WALL_CATALOG.keys())
         + list(DOOR_WINDOW_CATALOG.keys())
+        + LINING_STOCK_ITEMS
         + list(ROOFING_CATALOG.keys())
         + list(KIT_CATALOG.keys())
+        + ELECTRICAL_ADDON_STOCK_ITEMS
     )
 
-    with st.expander("➕ 登记新交付项目（提交后自动扣减主箱房及选配单项库存，并开启 3 年质保）", expanded=True):
+    with st.expander("➕ 登记新交付项目（提交后自动同步扣减可用库存，并开启 3 年质保）", expanded=True):
         with st.form("form_delivered_project", clear_on_submit=True):
             fc1, fc2, fc3 = st.columns(3)
             with fc1:
@@ -1262,18 +1373,21 @@ with tabs[proj_tab_idx]:
                 p_service_type = st.selectbox("交付类型", ["供货+安装 (Supply & Install)", "单纯供货 (Supply Only)"])
                 p_address = st.text_input("项目 / 送货地址 Site Address", placeholder="例如: Cromwell / Auckland")
             with fc3:
-                p_model = st.selectbox("交付主箱房型号 *", cabin_choices)
-                p_qty = st.number_input("箱房交付数量（自动扣减现货）", min_value=1, step=1, value=1)
+                p_model = st.selectbox("交付主箱房型号（含黑白颜色）*", cabin_choices)
+                p_qty = st.number_input("箱房交付数量（自动计入已安装扣除）", min_value=1, step=1, value=1)
                 p_deliv_date = st.date_input("交付 / 安装完成日期（质保起算日）", value=nz_now.date())
 
             p_addons = st.multiselect(
-                "同步交付的幕墙 / 门窗 / 屋顶 / 卫浴电路套件（可选，提交后每个勾选单项自动减 1）",
+                "同步交付的幕墙 / 门窗 / 装饰板 / 屋顶 / 卫浴电路 / 雨水槽配件（可选）",
                 addon_choices
             )
-            p_notes = st.text_input("项目配置备注（如：双层滑门、仅外墙装饰板 30sqm 等）")
-            p_auto_deduct = st.checkbox("自动从 Silverdale 现货库存扣减主箱房及所选配件数量", value=True)
+            col_pn1, col_pn2 = st.columns([1, 2])
+            with col_pn1:
+                p_addon_qty = st.number_input("所选配件默认数量（如门窗数/板材sqm）", min_value=1, step=1, value=1)
+            with col_pn2:
+                p_notes = st.text_input("项目配置备注（选填）")
 
-            submit_proj = st.form_submit_button("✅ 确认交付并同步扣减库存", type="primary")
+            submit_proj = st.form_submit_button("✅ 确认交付并同步更新库存与质保", type="primary")
 
             if submit_proj:
                 if not p_cust_name.strip() or not p_model.strip():
@@ -1289,7 +1403,7 @@ with tabs[proj_tab_idx]:
 
                         combined_notes = p_notes.strip()
                         if p_addons:
-                            addons_str = "选配: " + ", ".join(p_addons)
+                            addons_str = "选配: " + ", ".join([f"{ad} (x{int(p_addon_qty)})" for ad in p_addons])
                             combined_notes = f"{addons_str} | {combined_notes}" if combined_notes else addons_str
 
                         payload = {
@@ -1306,27 +1420,11 @@ with tabs[proj_tab_idx]:
                             "notes": combined_notes,
                         }
                         supabase.table("delivered_projects").insert(payload).execute()
-
-                        deduct_logs = []
-                        if p_auto_deduct:
-                            items_to_deduct = [(p_model.strip(), int(p_qty))] + [(ad, 1) for ad in p_addons]
-                            for item_name, d_qty in items_to_deduct:
-                                st_res = supabase.table("inventory").select("*").eq("model", item_name).execute()
-                                if st_res.data:
-                                    row_data = st_res.data[0]
-                                    old_stock = int(row_data.get("in_stock") or 0)
-                                    new_stock = max(0, old_stock - d_qty)
-                                    supabase.table("inventory").update({"in_stock": new_stock}).eq("id", row_data["id"]).execute()
-                                    deduct_logs.append(f"{item_name}(-{d_qty}→剩{new_stock})")
-
-                        if deduct_logs:
-                            st.success(f"✅ 已登记交付并自动扣减库存：{', '.join(deduct_logs)}；3 年质保期至 {warranty_end}。")
-                        else:
-                            st.success(f"✅ 已登记交付，3 年质保期至 {warranty_end}。")
-
+                        st.success(f"✅ 已登记交付（{p_model} x{int(p_qty)}），库存表已自动扣除对应数量，3 年质保期至 {warranty_end}。")
                         st.rerun()
                     except Exception as e:
                         st.error(f"登记交付项目失败：{e}")
+
 
     if not df_proj.empty:
         today_nz = nz_now.date()
