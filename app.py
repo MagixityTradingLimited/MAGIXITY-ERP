@@ -1647,22 +1647,22 @@ inv_tab_idx = 2 if is_admin else 1
 proj_tab_idx = 3 if is_admin else 2
 crm_tab_idx = 4 if is_admin else 3
 
-# --- 模块 2：全自动进销存联动看板（可用库存 = 累计到货 - 已交付消耗） ---
+# --- 模块 2：全自动进销存联动看板（可用库存 = 累计到货 - Xero锁定 - 已安装完结 - 慈善捐赠/手动出库） ---
 with tabs[inv_tab_idx]:
-    st.subheader("📦 Silverdale 实时库存总览（自动计算：可用库存 = 累计到货 - 已交付项目安装数）")
-    st.caption("💡 第一列【目前可用库存】与第二列【累计到货总数】均为系统自动核算（不可手动篡改）。如需录入新到货柜，请展开下方的【历次到货批次明细】进行添加或编辑。")
+    st.subheader("📦 Silverdale 实时库存总览（自动联动 Xero 锁定 / Close 完结 / 慈善捐赠出库）")
+    st.caption("💡 【可用库存】= 累计到货总数 - Xero已付款锁定数 - 已完成安装交付数 - 慈善捐赠/手动出库数（全自动核算，不可手动篡改）。")
 
+    # 1. 读取云端历次到货记录
     arrivals_list = []
     if cloud_connected:
         try:
             arr_res = supabase.table("stock_arrivals").select("*").order("arrival_date", desc=True).execute()
             arrivals_list = arr_res.data or []
         except Exception as arr_err:
-            st.warning(f"⚠️ 请确认已在 Supabase 创建 stock_arrivals 表：{arr_err}")
+            st.warning(f"⚠️ 读取到货记录异常：{arr_err}")
 
     arrived_sum_map = {m: 0 for m in ALL_INVENTORY_SYNC_ITEMS}
     arrival_history_map = {m: [] for m in ALL_INVENTORY_SYNC_ITEMS}
-
     for a_row in arrivals_list:
         m_key = str(a_row.get("model", "")).strip()
         q_val = int(a_row.get("quantity") or 0)
@@ -1673,9 +1673,48 @@ with tabs[inv_tab_idx]:
             c_tag = f" [{c_val}]" if c_val else ""
             arrival_history_map[m_key].append(f"{d_val}: +{q_val}{c_tag}")
 
-    delivered_sum_map = {m: 0 for m in ALL_INVENTORY_SYNC_ITEMS}
+    # 2. 读取 Xero 发票库存联动状态（区分：已付款锁定 vs 已Close完结）
+    xero_links_list = []
+    if cloud_connected:
+        try:
+            xl_res2 = supabase.table("xero_stock_links").select("*").execute()
+            xero_links_list = xl_res2.data or []
+        except Exception:
+            pass
+
+    reserved_sum_map = {m: 0 for m in ALL_INVENTORY_SYNC_ITEMS}
+    xero_closed_invs = set()
+    xero_closed_map = {m: 0 for m in ALL_INVENTORY_SYNC_ITEMS}
+
+    for xl in xero_links_list:
+        st_txt = str(xl.get("allocation_status") or "")
+        inv_num = str(xl.get("invoice_number") or "").strip()
+        try:
+            items_arr = json.loads(xl.get("items_json") or "[]")
+        except Exception:
+            items_arr = []
+
+        if "付款锁定" in st_txt or "Reserved" in st_txt:
+            for it in items_arr:
+                m_k = str(it.get("model") or "").strip()
+                if m_k in reserved_sum_map:
+                    reserved_sum_map[m_k] += int(it.get("qty") or 0)
+        elif "已完成" in st_txt or "Close" in st_txt:
+            if inv_num:
+                xero_closed_invs.add(inv_num)
+            for it in items_arr:
+                m_k = str(it.get("model") or "").strip()
+                if m_k in xero_closed_map:
+                    xero_closed_map[m_k] += int(it.get("qty") or 0)
+
+    # 3. 统计【已交付项目】中的安装消耗（自动去重已由 Xero Close 统计过的同单号记录）
+    delivered_sum_map = {m: xero_closed_map[m] for m in ALL_INVENTORY_SYNC_ITEMS}
     if not df_proj.empty:
         for _, p_row in df_proj.iterrows():
+            p_inv = str(p_row.get("xero_invoice") or "").strip()
+            if p_inv and p_inv in xero_closed_invs:
+                continue
+
             main_m = str(p_row.get("model", "")).strip()
             main_q = int(p_row.get("quantity") or 0)
             if main_m in delivered_sum_map:
@@ -1698,35 +1737,62 @@ with tabs[inv_tab_idx]:
                     if ad_name in delivered_sum_map:
                         delivered_sum_map[ad_name] += ad_q
 
+    # 4. 读取【慈善捐赠 / 手动出库扣减】记录
+    manual_deduct_list = []
+    if cloud_connected:
+        try:
+            md_res = supabase.table("manual_stock_deductions").select("*").order("deduct_date", desc=True).execute()
+            manual_deduct_list = md_res.data or []
+        except Exception:
+            pass
+
+    manual_sum_map = {m: 0 for m in ALL_INVENTORY_SYNC_ITEMS}
+    for md in manual_deduct_list:
+        try:
+            m_items = json.loads(md.get("items_json") or "[]")
+        except Exception:
+            m_items = []
+        for it in m_items:
+            m_k = str(it.get("model") or "").strip()
+            if m_k in manual_sum_map:
+                manual_sum_map[m_k] += int(it.get("qty") or 0)
+
+    # 5. 生成全自动库存汇总总表
     summary_rows = []
     for m_name in ALL_INVENTORY_SYNC_ITEMS:
         tot_arr = arrived_sum_map.get(m_name, 0)
+        tot_res = reserved_sum_map.get(m_name, 0)
         tot_deliv = delivered_sum_map.get(m_name, 0)
-        avail_qty = tot_arr - tot_deliv
+        tot_man = manual_sum_map.get(m_name, 0)
+        avail_qty = tot_arr - tot_res - tot_deliv - tot_man
         hist_str = " | ".join(arrival_history_map[m_name]) if arrival_history_map[m_name] else "暂无到货记录"
         summary_rows.append({
-            "目前可用库存 (Available)": avail_qty,
-            "累计到货总数 (Total Arrived)": tot_arr,
-            "历次每次到货记录 (Arrival History)": hist_str,
-            "产品 / 配件单项 (Model)": m_name,
-            "已交付/安装消耗 (Installed)": tot_deliv,
+            "目前可用库存": avail_qty,
+            "累计到货总数": tot_arr,
+            "历次到货记录": hist_str,
+            "产品 / 配件单项": m_name,
+            "Xero付款锁定": tot_res,
+            "已安装/Close完结": tot_deliv,
+            "慈善/手动出库": tot_man,
         })
 
-    df_stock_summary = pd.DataFrame(summary_rows)
     st.dataframe(
-        df_stock_summary,
+        pd.DataFrame(summary_rows),
         use_container_width=True,
         hide_index=True,
         column_config={
-            "目前可用库存 (Available)": st.column_config.NumberColumn("1️⃣ 目前可用库存", format="%d", help="自动计算 = 累计到货总数 - 已交付项目安装数"),
-            "累计到货总数 (Total Arrived)": st.column_config.NumberColumn("2️⃣ 累计到货总数", format="%d", help="自动汇总下方历次到货记录总和"),
-            "历次每次到货记录 (Arrival History)": st.column_config.TextColumn("3️⃣ 历次每次到货记录（展开下方菜单管理）", width="large"),
-            "产品 / 配件单项 (Model)": st.column_config.TextColumn("产品 / 配件单项", width="medium"),
-            "已交付/安装消耗 (Installed)": st.column_config.NumberColumn("已交付安装总数", format="%d"),
+            "目前可用库存": st.column_config.NumberColumn("1️⃣ 目前可用库存", format="%d"),
+            "累计到货总数": st.column_config.NumberColumn("2️⃣ 累计到货总数", format="%d"),
+            "历次到货记录": st.column_config.TextColumn("3️⃣ 历次到货记录（展开下方管理）", width="large"),
+            "产品 / 配件单项": st.column_config.TextColumn("产品 / 配件单项", width="medium"),
+            "Xero付款锁定": st.column_config.NumberColumn("🔒 Xero锁定", format="%d"),
+            "已安装/Close完结": st.column_config.NumberColumn("✅ 已安装完结", format="%d"),
+            "慈善/手动出库": st.column_config.NumberColumn("🎁 慈善/手动出库", format="%d"),
         }
     )
 
-    with st.expander("📂 展开管理：历次到货批次明细（新增 / 修改 / 删除每次到货数量，自动重算上方可用库存）", expanded=False):
+    # 6. 可扩展菜单 A：批量录入 & 管理历次到货批次
+    with st.expander("📂 展开管理：历次到货批次明细（批量录入新到货 / 修改历史批次）", expanded=False):
         if is_admin:
             with st.form("form_add_arrival_batch", clear_on_submit=True):
                 st.markdown("**➕ 批量录入新到货批次（填好日期与柜号后，在下方对应产品栏直接填数量即可）**")
@@ -1748,17 +1814,17 @@ with tabs[inv_tab_idx]:
                     batch_template_df,
                     use_container_width=True,
                     hide_index=True,
-                    height=380,
+                    height=340,
                     key="batch_arrival_matrix_editor",
                     column_config={
                         "产品 / 配件单项": st.column_config.TextColumn("产品 / 配件单项 (Model)", disabled=True, width="large"),
-                        "本次到货数量": st.column_config.NumberColumn("本次到货数量 (填 >0 的数字)", min_value=0, step=1, default=0),
+                        "本次到货数量": st.column_config.NumberColumn("本次到货数量 (填 >0)", min_value=0, step=1, default=0),
                     }
                 )
 
                 if st.form_submit_button("✅ 一键批量录入本批所有到货", type="primary"):
                     if not cloud_connected:
-                        st.error("当前云端数据库未连接，请先核对 Secrets 里的 SUPABASE_KEY。")
+                        st.error("当前云端数据库未连接。")
                     else:
                         containers_combined = " / ".join([c.strip() for c in [new_arr_c1, new_arr_c2] if c.strip()])
                         rows_to_insert = []
@@ -1776,9 +1842,8 @@ with tabs[inv_tab_idx]:
                             st.warning("⚠️ 请至少为一项产品填写大于 0 的到货数量后再提交。")
                         else:
                             supabase.table("stock_arrivals").insert(rows_to_insert).execute()
-                            st.success(f"✅ 已成功批量录入 {len(rows_to_insert)} 项产品的到货记录，上方可用库存已全部自动更新！")
+                            st.success(f"✅ 已成功批量录入 {len(rows_to_insert)} 项产品的到货记录，上方可用库存已自动更新！")
                             st.rerun()
-
 
         st.markdown("**📋 历次到货历史流水表（管理员可直接双击修改数量或删行后保存）**")
         if arrivals_list:
@@ -1828,9 +1893,73 @@ with tabs[inv_tab_idx]:
                 st.success("✅ 历次到货流水已更新，可用库存已自动重算！")
                 st.rerun()
 
+    # 7. 可扩展菜单 B：手动减少库存（慈善捐赠 / 样板间 / 损耗专用）
+    with st.expander("🎁 展开管理：手动减少库存（慈善捐赠 Charity Donation / 展厅样板 / 其他出库）", expanded=False):
+        if is_admin:
+            with st.form("form_manual_deduct", clear_on_submit=True):
+                st.markdown("**➖ 登记慈善捐赠或手动出库扣减（提交后自动从上方可用库存中扣除）**")
+                mc1, mc2, mc3 = st.columns([1.1, 1.4, 2.5])
+                with mc1:
+                    md_date = st.date_input("出库 / 捐赠日期", value=nz_now.date())
+                with mc2:
+                    md_reason = st.selectbox("出库类型", ["慈善捐赠 (Charity Donation)", "展厅样板 (Display Sample)", "工程损耗/自用 (Internal Use)", "其他出库 (Other)"])
+                with mc3:
+                    md_notes = st.text_input("受赠机构 / 活动名称 / 备注 *", placeholder="如: 圣诞社区慈善捐赠活动 / Silverdale展厅新增")
+
+                md_template_df = pd.DataFrame([
+                    {"产品 / 配件单项": m_item, "减少数量": 0}
+                    for m_item in ALL_INVENTORY_SYNC_ITEMS
+                ])
+                edited_md_df = st.data_editor(
+                    md_template_df,
+                    use_container_width=True,
+                    hide_index=True,
+                    height=300,
+                    key="manual_deduct_matrix_editor",
+                    column_config={
+                        "产品 / 配件单项": st.column_config.TextColumn("选择要减少库存的产品单项", disabled=True, width="large"),
+                        "减少数量": st.column_config.NumberColumn("减少数量 (填 >0)", min_value=0, step=1, default=0),
+                    }
+                )
+
+                if st.form_submit_button("✅ 确认扣减库存并存档记录", type="primary"):
+                    if not cloud_connected:
+                        st.error("当前云端数据库未连接。")
+                    else:
+                        deducted_items = []
+                        for _, mr in edited_md_df.iterrows():
+                            dq = int(mr["减少数量"] or 0)
+                            if dq > 0:
+                                deducted_items.append({"model": str(mr["产品 / 配件单项"]).strip(), "qty": dq})
+                        if not deducted_items:
+                            st.warning("⚠️ 请至少为一项产品填写大于 0 的减少数量。")
+                        else:
+                            supabase.table("manual_stock_deductions").insert({
+                                "deduct_date": md_date.isoformat(),
+                                "reason_type": md_reason,
+                                "recipient_notes": md_notes.strip(),
+                                "items_json": json.dumps(deducted_items, ensure_ascii=False),
+                            }).execute()
+                            st.success(f"✅ 已成功登记【{md_reason}】出库，上方可用库存已自动扣除！")
+                            st.rerun()
+
+        if manual_deduct_list:
+            st.markdown("**📋 历史慈善捐赠 / 手动出库台账：**")
+            df_md_show = pd.DataFrame([
+                {
+                    "出库日期": m.get("deduct_date", ""),
+                    "出库类型": m.get("reason_type", ""),
+                    "受赠方 / 活动备注": m.get("recipient_notes", ""),
+                    "扣减产品明细": ", ".join([f"{it['model']} -{it['qty']}" for it in json.loads(m.get("items_json") or "[]")]),
+                }
+                for m in manual_deduct_list
+            ])
+            st.dataframe(df_md_show, use_container_width=True, hide_index=True)
+
     st.markdown("### 🚢 维运网货柜实时动态直达")
     c_num = st.text_input("输入要查询的货柜号 / 提单号", "FFAU7196428")
     st.link_button(f"🔍 前往维运网追踪货柜 [{c_num}] 船期与靠泊状态", "https://weiyun001.com")
+
 
 # --- 模块 3：已完成项目（供货 / 供货+安装）与 3 年质保追踪（与库存表全自动同步扣减） ---
 with tabs[proj_tab_idx]:
