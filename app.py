@@ -684,9 +684,9 @@ with tabs[0]:
                 extra_sockets_qty = st.number_input("额外增加插座 Extra Power Points (+$120/个)", min_value=0, value=0, step=1)
             col_gt1, col_gt2 = st.columns(2)
             with col_gt1:
-            qty_gutter_b = st.number_input("雨水槽 Rainwater Gutter - Black ($240/套)", min_value=0, value=0, step=1)
+                qty_gutter_b = st.number_input("雨水槽 Rainwater Gutter - Black ($240/套)", min_value=0, value=0, step=1)
             with col_gt2:
-            qty_gutter_w = st.number_input("雨水槽 Rainwater Gutter - White ($240/套)", min_value=0, value=0, step=1)
+                qty_gutter_w = st.number_input("雨水槽 Rainwater Gutter - White ($240/套)", min_value=0, value=0, step=1)
         
         st.markdown("#### 7. 运费、自定义附加项与折扣")
         if "custom_addons" not in st.session_state:
