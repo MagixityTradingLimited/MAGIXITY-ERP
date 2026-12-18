@@ -1501,6 +1501,147 @@ if is_admin:
                         "待收尾款 Due": st.column_config.NumberColumn(format="$%.2f"),
                     }
                 )
+                st.divider()
+                st.subheader("🔗 Xero 发票关联产品清单（勾选消耗产品 -> 锁定库存 或 Close 完结扣减）")
+                st.caption("选择任意一张 Xero 发票后，下方会列出全部标准产品清单，勾选/填写该订单消耗的产品数量：选【付款锁定】可预留库存；点击【✅ Close 完结项目并扣减库存】即正式扣除现货。")
+
+                existing_links = []
+                if cloud_connected:
+                    try:
+                        xl_res = supabase.table("xero_stock_links").select("*").order("updated_at", desc=True).execute()
+                        existing_links = xl_res.data or []
+                    except Exception as xl_err:
+                        st.warning(f"⚠️ 请确认已在 Supabase 创建 xero_stock_links 表：{xl_err}")
+
+                inv_options_map = {
+                    f"{r['发票号 Invoice #']} | {r['客户名称 Contact']} | {r['收款状态']} (${r['含税总额 Total']:,.2f})": r
+                    for _, r in df_xero_live.iterrows()
+                    if r["发票号 Invoice #"]
+                }
+
+                if inv_options_map:
+                    sel_inv_label = st.selectbox("1️⃣ 选择要关联产品的 Xero 发票：", list(inv_options_map.keys()), key="xero_link_inv_sel")
+                    sel_inv_row = inv_options_map[sel_inv_label]
+                    sel_inv_no = sel_inv_row["发票号 Invoice #"]
+                    sel_inv_cust = sel_inv_row["客户名称 Contact"]
+
+                    prev_link = next((x for x in existing_links if x.get("invoice_number") == sel_inv_no), None)
+                    prev_items_dict = {}
+                    prev_note_val = ""
+                    prev_status_badge = "⚪ 尚未关联产品"
+                    if prev_link:
+                        prev_status_badge = f"当前状态：**{prev_link.get('allocation_status', '')}**"
+                        prev_note_val = str(prev_link.get("notes") or "")
+                        try:
+                            for it in json.loads(prev_link.get("items_json") or "[]"):
+                                prev_items_dict[it["model"]] = int(it["qty"])
+                        except Exception:
+                            pass
+
+                    st.info(f"当前选中发票：**{sel_inv_no} ({sel_inv_cust})**  |  {prev_status_badge}")
+                    alloc_note = st.text_input("项目/排期备注 (选填)", value=prev_note_val, placeholder="如: 12月26日安装 / 客户已付定金锁货", key=f"xero_note_{sel_inv_no}")
+
+                    alloc_matrix_df = pd.DataFrame([
+                        {
+                            "勾选消耗": prev_items_dict.get(m_item, 0) > 0,
+                            "产品 / 配件单项": m_item,
+                            "消耗数量": prev_items_dict.get(m_item, 1) if prev_items_dict.get(m_item, 0) > 0 else 0,
+                        }
+                        for m_item in ALL_INVENTORY_SYNC_ITEMS
+                    ])
+                    edited_alloc_df = st.data_editor(
+                        alloc_matrix_df,
+                        use_container_width=True,
+                        hide_index=True,
+                        height=360,
+                        key=f"xero_alloc_editor_{sel_inv_no}",
+                        column_config={
+                            "勾选消耗": st.column_config.CheckboxColumn("勾选", default=False),
+                            "产品 / 配件单项": st.column_config.TextColumn("2️⃣ 全部产品清单（勾选或直接填消耗数量）", disabled=True, width="large"),
+                            "消耗数量": st.column_config.NumberColumn("消耗数量", min_value=0, step=1, default=0),
+                        }
+                    )
+
+                    def save_xero_allocation(target_status: str):
+                        if not cloud_connected:
+                            st.error("云端数据库未连接")
+                            return
+                        chosen_items = []
+                        for _, ar in edited_alloc_df.iterrows():
+                            is_chk = bool(ar["勾选消耗"])
+                            q_i = int(ar["消耗数量"] or 0)
+                            if is_chk and q_i == 0:
+                                q_i = 1
+                            if q_i > 0:
+                                chosen_items.append({"model": str(ar["产品 / 配件单项"]).strip(), "qty": q_i})
+
+                        if not chosen_items:
+                            st.warning("⚠️ 请至少勾选一项产品或填写大于 0 的消耗数量。")
+                            return
+
+                        payload_xl = {
+                            "invoice_number": sel_inv_no,
+                            "customer_name": sel_inv_cust,
+                            "allocation_status": target_status,
+                            "items_json": json.dumps(chosen_items, ensure_ascii=False),
+                            "notes": alloc_note.strip(),
+                            "updated_at": nz_now.isoformat(),
+                        }
+                        if prev_link:
+                            supabase.table("xero_stock_links").update(payload_xl).eq("id", prev_link["id"]).execute()
+                        else:
+                            supabase.table("xero_stock_links").insert(payload_xl).execute()
+
+                        if target_status == "已完成安装项目 (已Close并扣减库存)":
+                            exist_p = supabase.table("delivered_projects").select("id").eq("xero_invoice", sel_inv_no).execute()
+                            if not exist_p.data:
+                                deliv_d = nz_now.date()
+                                try:
+                                    w_end = deliv_d.replace(year=deliv_d.year + 3)
+                                except ValueError:
+                                    w_end = deliv_d.replace(year=deliv_d.year + 3, day=28)
+                                main_cab = next((x for x in chosen_items if x["model"] in CABIN_STOCK_ITEMS), chosen_items[0])
+                                other_ads = [x for x in chosen_items if x != main_cab]
+                                ad_str = ("选配: " + ", ".join([f"{x['model']} (x{x['qty']})" for x in other_ads])) if other_ads else ""
+                                full_n = f"{ad_str} | {alloc_note.strip()}".strip(" |")
+                                supabase.table("delivered_projects").insert({
+                                    "xero_invoice": sel_inv_no,
+                                    "customer_name": sel_inv_cust,
+                                    "phone": "",
+                                    "email": "",
+                                    "site_address": "",
+                                    "service_type": "供货+安装 (Supply & Install)",
+                                    "model": main_cab["model"],
+                                    "quantity": int(main_cab["qty"]),
+                                    "delivery_date": deliv_d.isoformat(),
+                                    "warranty_end_date": w_end.isoformat(),
+                                    "notes": full_n,
+                                }).execute()
+
+                        st.success(f"✅ 发票 [{sel_inv_no}] 已更新为【{target_status}】！")
+                        st.rerun()
+
+                    col_xb1, col_xb2, col_xb3 = st.columns([1.3, 1.5, 1.2])
+                    with col_xb1:
+                        if st.button("🔒 付款锁定库存 (Reserved)", use_container_width=True, key="btn_xero_lock"):
+                            save_xero_allocation("已付款锁定库存 (Paid & Reserved)")
+                    with col_xb2:
+                        if st.button("✅ Close 完结项目并扣减库存", type="primary", use_container_width=True, key="btn_xero_close"):
+                            save_xero_allocation("已完成安装项目 (已Close并扣减库存)")
+
+                if existing_links:
+                    st.markdown("**📋 已关联库存的 Xero 发票记录：**")
+                    df_xl_show = pd.DataFrame([
+                        {
+                            "发票号": x.get("invoice_number", ""),
+                            "客户名称": x.get("customer_name", ""),
+                            "项目状态": x.get("allocation_status", ""),
+                            "消耗产品明细": ", ".join([f"{it['model']} x{it['qty']}" for it in json.loads(x.get("items_json") or "[]")]),
+                            "备注": x.get("notes", ""),
+                        }
+                        for x in existing_links
+                    ])
+                    st.dataframe(df_xl_show, use_container_width=True, hide_index=True)
 
 inv_tab_idx = 2 if is_admin else 1
 proj_tab_idx = 3 if is_admin else 2
