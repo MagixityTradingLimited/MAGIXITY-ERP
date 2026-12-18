@@ -1023,8 +1023,6 @@ crm_tab_idx = 4 if is_admin else 3
 # --- 模块 2：最新 31 个报价实物单项库存 & 批次在途追踪 ---
 with tabs[inv_tab_idx]:
     st.subheader("📦 Silverdale 现货库存 & 批次在途追踪（与最新 Excel 全部 31 个实物单项同步）")
-
-    col_s1, col_s2 = st.columns([1.6
     col_s1, col_s2 = st.columns([1.6, 3])
     with col_s1:
         if is_admin and st.button("🔄 一键同步最新 31 个实物单项（自动清理已下架旧款）"):
