@@ -670,7 +670,18 @@ with tabs[0]:
         selected_roof_label = st.selectbox("屋顶类型 (Roofing Upgrade)", list(roof_display_options.keys()))
         roof_clean_name, roof_price = roof_display_options[selected_roof_label]
 
-        add_install = st.checkbox(f"现场专业安装 Professional Installation Fee ({size_prefix}: +${inst_fee:,} NZD)", value=False)
+        st.markdown("**现场专业安装费 (Professional Installation Fee — 可多选并填安装套数)：**")
+        col_i1, col_i2, col_i3 = st.columns(3)
+        with col_i1:
+            inst_4x3_on = st.checkbox("4m x 3m 安装 ($1,799/套)", value=False)
+            qty_inst_4x3 = st.number_input("4x3 安装数量", min_value=1, value=1, step=1, key="q_inst_4x3") if inst_4x3_on else 0
+        with col_i2:
+            inst_6x3_on = st.checkbox("6m x 3m 安装 ($1,899/套)", value=False)
+            qty_inst_6x3 = st.number_input("6x3 安装数量", min_value=1, value=1, step=1, key="q_inst_6x3") if inst_6x3_on else 0
+        with col_i3:
+            inst_6x4_on = st.checkbox("6m x 4m 安装 ($1,999/套)", value=False)
+            qty_inst_6x4 = st.number_input("6x4 安装数量", min_value=1, value=1, step=1, key="q_inst_6x4") if inst_6x4_on else 0
+
         add_bath = st.checkbox("卫浴套件 Bathroom Setup (Shower, Basin, Toilet, 1 Light, 2 Power Points: +$2,800 NZD)", value=False)
         add_elec = st.checkbox("电路套件 Electrical Kit (1 Light, 3 Power Points, 1 Switch Box, 1 Caravan Connector: +$1,999 NZD)", value=False)
 
@@ -802,8 +813,12 @@ with tabs[0]:
             line_items.append({"desc": f"SPC Flooring - {en_spc} ({sqm_spc:g} sqm)", "qty": sqm_spc, "unit": 35, "total": 35 * sqm_spc})
         if roof_price > 0:
             line_items.append({"desc": roof_clean_name, "qty": 1, "unit": roof_price, "total": roof_price})
-        if add_install:
-            line_items.append({"desc": f"Professional Installation Fee ({size_prefix})", "qty": 1, "unit": inst_fee, "total": inst_fee})
+        if inst_4x3_on and qty_inst_4x3 > 0:
+            line_items.append({"desc": "Professional Installation Fee (4m x 3m)", "qty": qty_inst_4x3, "unit": 1799, "total": 1799 * qty_inst_4x3})
+        if inst_6x3_on and qty_inst_6x3 > 0:
+            line_items.append({"desc": "Professional Installation Fee (6m x 3m)", "qty": qty_inst_6x3, "unit": 1899, "total": 1899 * qty_inst_6x3})
+        if inst_6x4_on and qty_inst_6x4 > 0:
+            line_items.append({"desc": "Professional Installation Fee (6m x 4m)", "qty": qty_inst_6x4, "unit": 1999, "total": 1999 * qty_inst_6x4})
         if add_bath:
             line_items.append({"desc": "Bathroom Setup (Shower, Basin, Toilet, 1 Light, 2 Power Points)", "qty": 1, "unit": 2800, "total": 2800})
         if add_elec:
