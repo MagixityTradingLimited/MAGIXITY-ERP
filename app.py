@@ -3,6 +3,9 @@ import pandas as pd
 import json
 import tempfile
 import os
+import re
+import urllib.parse
+import requests
 from datetime import datetime, date
 from zoneinfo import ZoneInfo
 from fpdf import FPDF
@@ -15,17 +18,134 @@ st.set_page_config(page_title="Magixity 业务智能中台", page_icon="🏢", l
 nz_now = datetime.now(ZoneInfo("Pacific/Auckland"))
 date_code = nz_now.strftime("%Y%m%d")
 
-# 标准主力型号价格与成本基准（用于第一页报价/发票及老板内部利润核算，不显示在库存表中）
+# ================= 最新精简版 Excel 标准价格单全量字典 =================
 STANDARD_CABIN_CATALOG = {
-    "4m x 3m Standard Cabin": {"cost_usd": 1600.0, "price_nzd": 4799.0},
-    "6m x 3m Standard Cabin": {"cost_usd": 2000.0, "price_nzd": 5999.0},
-    "6m x 4m Standard Cabin": {"cost_usd": 2400.0, "price_nzd": 6999.0},
-    "8m x 3m Standard Cabin": {"cost_usd": 3300.0, "price_nzd": 9999.0},
-    "8m x 4m Standard Cabin": {"cost_usd": 3600.0, "price_nzd": 10599.0},
-    "12m x 4m Standard Cabin": {"cost_usd": 4500.0, "price_nzd": 12999.0},
+    "4m x 3m Standard Edition Cabin": {"size": "4m x 3m", "cost_usd": 1600.0, "price_nzd": 4799.0},
+    "6m x 3m Standard Edition Cabin": {"size": "6m x 3m", "cost_usd": 2000.0, "price_nzd": 5999.0},
+    "6m x 4m Standard Edition Cabin": {"size": "6m x 4m", "cost_usd": 2400.0, "price_nzd": 6999.0},
 }
 
-# ================= 1. 安全登录门禁与角色权限隔离 =================
+CURTAIN_WALL_CATALOG = {
+    "1m Curtain Wall (Includes 1 Window)": 999,
+    "3m Curtain Wall (Includes 1 Window)": 1899,
+    "4m Curtain Wall (Includes 1 Opening Glass Double Door)": 2899,
+    "6m Curtain Wall (Includes 1 Double Door & 2 Windows)": 4899,
+    "6m Curtain Wall (Frameless Glass)": 3499,
+}
+
+DOOR_WINDOW_CATALOG = {
+    "Steel Single Door (Single Opening)": 450,
+    "Glass Door (Single Opening)": 999,
+    "Glass Door (Double Opening)": 1499,
+    "Glass Door (Sliding Door)": 1499,
+    "Double Sliding Windows White": 250,
+    "Double Sliding Windows Black": 250,
+}
+
+LINING_FLOORING_CATALOG = {
+    "Interior Ceiling Lining (sqm)": 30,
+    "Interior Wall Lining - Wainscoting (sqm)": 30,
+    "Exterior Wall Lining - Wainscoting (sqm)": 30,
+    "SPC Flooring - Stone Plastic Composite (sqm)": 35,
+}
+
+ROOFING_CATALOG = {
+    "Single-Slope Roof (4m x 3m)": 2499,
+    "Single-Slope Roof (6m x 3m)": 2999,
+    "Single-Slope Roof (6m x 4m)": 3499,
+    "Single-Slope Roof (8m x 3m)": 5499,
+    "Single-Slope Roof (8m x 4m)": 6499,
+    "Double-Slope Roof (4m x 3m)": 4499,
+    "Double-Slope Roof (6m x 3m)": 6499,
+    "Double-Slope Roof (6m x 4m)": 7499,
+    "Double-Slope Roof (8m x 3m)": 8999,
+    "Double-Slope Roof (8m x 4m)": 10999,
+    "Double-Slope Roof (12m x 4m)": 12999,
+}
+
+KIT_CATALOG = {
+    "Bathroom Setup (Shower, Basin, Toilet, 1 Light, 2 Power Points)": 2800,
+    "Electrical Kit (1 Light, 3 Power Points, 1 Switch Box, 1 Caravan Connector)": 1999,
+}
+
+ALL_INVENTORY_SYNC_ITEMS = (
+    list(STANDARD_CABIN_CATALOG.keys())
+    + list(CURTAIN_WALL_CATALOG.keys())
+    + list(DOOR_WINDOW_CATALOG.keys())
+    + list(LINING_FLOORING_CATALOG.keys())
+    + list(ROOFING_CATALOG.keys())
+    + list(KIT_CATALOG.keys())
+)
+
+# ================= 1. 初始化云端数据库连接 =================
+def clean_ascii(val: str) -> str:
+    return "".join(ch for ch in str(val).strip() if 32 <= ord(ch) <= 126)
+
+@st.cache_resource
+def init_supabase() -> Client:
+    raw_url = "https://" + "czcvemmnykcndhxmxzrt" + ".supabase.co"
+    raw_key = clean_ascii(st.secrets.get("SUPABASE_KEY", ""))
+    return create_client(raw_url, raw_key)
+
+supabase = None
+cloud_connected = False
+try:
+    supabase = init_supabase()
+    cloud_connected = True
+except Exception:
+    pass
+
+# ================= 2. 捕获 Xero OAuth 2.0 首次授权回调 (?code=...) =================
+xero_cid = clean_ascii(st.secrets.get("XERO_CLIENT_ID", ""))
+xero_csec = clean_ascii(st.secrets.get("XERO_CLIENT_SECRET", ""))
+xero_redirect = clean_ascii(st.secrets.get("XERO_REDIRECT_URI", "")).rstrip("/")
+xero_configured = bool(xero_cid and xero_csec and xero_redirect)
+
+if "code" in st.query_params and xero_configured:
+    auth_code = st.query_params["code"]
+    try:
+        token_resp = requests.post(
+            "https://xero.com",
+            data={
+                "grant_type": "authorization_code",
+                "code": auth_code,
+                "redirect_uri": xero_redirect,
+            },
+            auth=(xero_cid, xero_csec),
+            timeout=15,
+        )
+        if token_resp.status_code == 200:
+            t_data = token_resp.json()
+            acc_tok = t_data.get("access_token", "")
+            ref_tok = t_data.get("refresh_token", "")
+            conn_resp = requests.get(
+                "https://xero.com",
+                headers={"Authorization": f"Bearer {acc_tok}", "Accept": "application/json"},
+                timeout=15,
+            )
+            ten_id = conn_resp.json()[0]["tenantId"] if (conn_resp.status_code == 200 and conn_resp.json()) else ""
+            st.session_state["xero_refresh_token"] = ref_tok
+            st.session_state["xero_tenant_id"] = ten_id
+            if cloud_connected:
+                supabase.table("xero_auth").upsert({
+                    "id": 1,
+                    "refresh_token": ref_tok,
+                    "tenant_id": ten_id,
+                    "updated_at": nz_now.isoformat(),
+                }).execute()
+            st.query_params.clear()
+            st.session_state["logged_in"] = True
+            st.session_state["role"] = "admin"
+            st.session_state["username"] = str(st.secrets.get("ADMIN_USER", "admin"))
+            st.rerun()
+        else:
+            st.error(f"Xero 授权换取令牌失败: {token_resp.text}")
+            st.query_params.clear()
+    except Exception as e:
+        st.error(f"Xero 回调处理异常: {e}")
+        st.query_params.clear()
+
+# ================= 3. 安全登录门禁与角色权限隔离 =================
 if "logged_in" not in st.session_state:
     st.session_state.logged_in = False
     st.session_state.role = None
@@ -55,22 +175,85 @@ if not st.session_state.logged_in:
 
 is_admin = (st.session_state.role == "admin")
 
-# ================= 2. 动态主题换肤 CSS 引擎 =================
+# ================= 4. 动态主题换肤 CSS 引擎 =================
 if "custom_css" not in st.session_state:
     st.session_state.custom_css = ""
 if st.session_state.custom_css:
     st.markdown(f"<style>{st.session_state.custom_css}</style>", unsafe_allow_html=True)
 
-# ================= 3. 初始化云端数据库连接 =================
-def clean_ascii(val: str) -> str:
-    return "".join(ch for ch in str(val).strip() if 32 <= ord(ch) <= 126)
+# ================= 5. Xero OAuth 2.0 自动续期与发票读取引擎 =================
+def parse_xero_date(xero_date_str: str) -> str:
+    if not xero_date_str:
+        return ""
+    match = re.search(r"/Date\((\d+)", str(xero_date_str))
+    if match:
+        ts_ms = int(match.group(1))
+        return datetime.fromtimestamp(ts_ms / 1000.0, tz=ZoneInfo("Pacific/Auckland")).strftime("%Y-%m-%d")
+    return str(xero_date_str)[:10]
 
-@st.cache_resource
-def init_supabase() -> Client:
-    raw_url = "https://" + "czcvemmnykcndhxmxzrt" + ".supabase.co"
-    raw_key = clean_ascii(st.secrets.get("SUPABASE_KEY", ""))
-    return create_client(raw_url, raw_key)
+def get_xero_auth_url() -> str:
+    params = {
+        "response_type": "code",
+        "client_id": xero_cid,
+        "redirect_uri": xero_redirect,
+        "scope": "offline_access accounting.transactions.read accounting.contacts.read",
+        "state": "magixity_erp_auth",
+    }
+    return "https://xero.com?" + urllib.parse.urlencode(params)
 
+@st.cache_data(ttl=180)
+def fetch_xero_invoices_oauth(client_id: str, client_secret: str, refresh_token: str, tenant_id: str):
+    if not refresh_token or not tenant_id:
+        return None, "NEED_AUTH"
+    try:
+        ref_resp = requests.post(
+            "https://xero.com",
+            data={
+                "grant_type": "refresh_token",
+                "refresh_token": refresh_token,
+            },
+            auth=(client_id, client_secret),
+            timeout=15,
+        )
+        if ref_resp.status_code != 200:
+            return None, "NEED_AUTH"
+
+        t_json = ref_resp.json()
+        new_access_token = t_json.get("access_token", "")
+        new_refresh_token = t_json.get("refresh_token", "")
+
+        if new_refresh_token:
+            st.session_state["xero_refresh_token"] = new_refresh_token
+            if cloud_connected:
+                try:
+                    supabase.table("xero_auth").upsert({
+                        "id": 1,
+                        "refresh_token": new_refresh_token,
+                        "tenant_id": tenant_id,
+                        "updated_at": nz_now.isoformat(),
+                    }).execute()
+                except Exception:
+                    pass
+
+        headers = {
+            "Authorization": f"Bearer {new_access_token}",
+            "Xero-tenant-id": tenant_id,
+            "Accept": "application/json",
+        }
+        inv_resp = requests.get(
+            "https://xero.com",
+            headers=headers,
+            params={"where": 'Type=="ACCREC" AND Status!="DELETED" AND Status!="VOIDED"'},
+            timeout=20,
+        )
+        if inv_resp.status_code != 200:
+            return None, f"读取 Xero 发票失败 ({inv_resp.status_code}): {inv_resp.text}"
+
+        return inv_resp.json().get("Invoices", []), None
+    except Exception as e:
+        return None, f"连接 Xero 异常: {e}"
+
+# ================= 6. 加载业务数据表 =================
 def get_fallback_data():
     df_inv = pd.DataFrame(columns=["id", "型号 Model", "现货数量 In Stock", "在途数量 In Transit", "货柜号 Container", "预计到港 ETA"])
     df_crm = pd.DataFrame(columns=["id", "客户姓名 Name", "电话 Phone", "来源 Source", "意向型号 Model", "送货地 Location", "状态 Status", "备注 Notes"])
@@ -81,12 +264,10 @@ def get_fallback_data():
     ])
     return df_inv, df_crm, df_ads, df_proj
 
-cloud_connected = False
-supabase = None
 try:
-    supabase = init_supabase()
+    if not cloud_connected:
+        raise RuntimeError("Supabase 未连接")
 
-    # 1) 读取 inventory 表（安全兼容空表）
     inv_res = supabase.table("inventory").select("*").order("id").execute()
     if inv_res.data:
         df_inv = pd.DataFrame(inv_res.data).rename(columns={
@@ -102,7 +283,6 @@ try:
     else:
         df_inv = pd.DataFrame(columns=["id", "型号 Model", "现货数量 In Stock", "在途数量 In Transit", "货柜号 Container", "预计到港 ETA"])
 
-    # 2) 读取 crm 表
     crm_res = supabase.table("crm").select("*").order("id").execute()
     if crm_res.data:
         df_crm = pd.DataFrame(crm_res.data).rename(columns={
@@ -112,7 +292,6 @@ try:
     else:
         df_crm = pd.DataFrame(columns=["id", "客户姓名 Name", "电话 Phone", "来源 Source", "意向型号 Model", "送货地 Location", "状态 Status", "备注 Notes"])
 
-    # 3) 读取 ads 表
     ads_res = supabase.table("ads").select("*").order("id").execute()
     if ads_res.data:
         df_ads = pd.DataFrame(ads_res.data).rename(columns={
@@ -121,7 +300,6 @@ try:
     else:
         df_ads = pd.DataFrame(columns=["id", "平台 Platform", "本月花费 Spend(NZD)", "带来询盘 Leads", "已成交 Deals"])
 
-    # 4) 读取 delivered_projects 表（已完成项目与3年质保）
     proj_res = supabase.table("delivered_projects").select("*").order("delivery_date", desc=True).execute()
     if proj_res.data:
         df_proj = pd.DataFrame(proj_res.data)
@@ -130,25 +308,58 @@ try:
             "id", "delivery_date", "warranty_end_date", "xero_invoice", "customer_name",
             "phone", "email", "service_type", "model", "quantity", "site_address", "notes"
         ])
-
-    cloud_connected = True
 except Exception as db_err:
     df_inv, df_crm, df_ads, df_proj = get_fallback_data()
     st.warning(f"⚠️ 云端数据库连接提示：{db_err}")
 
-# 合并报价可选项（标准主力产品 + 库存表中新增的型号）
-quote_model_options = list(STANDARD_CABIN_CATALOG.keys())
-if not df_inv.empty:
-    for m in df_inv["型号 Model"].dropna().astype(str):
-        m_clean = m.strip()
-        if m_clean and m_clean not in quote_model_options:
-            quote_model_options.append(m_clean)
-
-# ================= 侧边栏：账号状态、公司抬头、Logo、GST与收款账号 =================
+# ================= 侧边栏：账号状态、Xero连接状态、公司抬头、Logo与收款账号 =================
 with st.sidebar:
     st.title("🏢 Magixity 控制台")
     role_label = "👑 老板管理员 (全权限)" if is_admin else "👤 员工账号 (标准权限)"
-    st.success(f"当前登录：`{st.session_state.username}`\n\n角色：**{role_label}**\n\n云端同步：{'🟢 已连接' if cloud_connected else '🟡 本地备用'}")
+
+    saved_ref_tok = st.session_state.get("xero_refresh_token", "")
+    saved_ten_id = st.session_state.get("xero_tenant_id", "")
+    if not saved_ref_tok and cloud_connected and xero_configured:
+        try:
+            xa_res = supabase.table("xero_auth").select("*").eq("id", 1).execute()
+            if xa_res.data:
+                saved_ref_tok = xa_res.data[0].get("refresh_token", "")
+                saved_ten_id = xa_res.data[0].get("tenant_id", "")
+                st.session_state["xero_refresh_token"] = saved_ref_tok
+                st.session_state["xero_tenant_id"] = saved_ten_id
+        except Exception:
+            pass
+
+    xero_raw_list, xero_err_msg = (None, "未配置密钥")
+    xero_status_lookup = {}
+    if xero_configured:
+        xero_raw_list, xero_err_msg = fetch_xero_invoices_oauth(xero_cid, xero_csec, saved_ref_tok, saved_ten_id)
+        if xero_raw_list:
+            for xinv in xero_raw_list:
+                inv_no = str(xinv.get("InvoiceNumber", "")).strip()
+                st_code = xinv.get("Status", "")
+                amt_due = float(xinv.get("AmountDue", 0) or 0)
+                amt_paid = float(xinv.get("AmountPaid", 0) or 0)
+                if inv_no:
+                    if st_code == "PAID":
+                        xero_status_lookup[inv_no] = f"✅ 已付清 (\${amt_paid:,.2f})"
+                    elif amt_paid > 0:
+                        xero_status_lookup[inv_no] = f"🟡 已付 \({amt_paid:,.2f} / 欠 \){amt_due:,.2f}"
+                    elif st_code == "AUTHORISED":
+                        xero_status_lookup[inv_no] = f"⏳ 待收款 (\${amt_due:,.2f})"
+                    else:
+                        xero_status_lookup[inv_no] = f"📝 {st_code}"
+
+    if not xero_configured:
+        xero_badge = "🟡 待填 Secrets 密钥"
+    elif xero_err_msg == "NEED_AUTH":
+        xero_badge = "🟠 待点击授权登录"
+    elif xero_err_msg:
+        xero_badge = "🔴 连接异常"
+    else:
+        xero_badge = "🟢 已连通"
+
+    st.success(f"当前登录：`{st.session_state.username}`\n\n角色：**{role_label}**\n\n云端数据库：{'🟢 已连接' if cloud_connected else '🟡 备用'}\n\nXero 实时对账：{xero_badge}")
     if st.button("🚪 退出登录 (Logout)"):
         st.session_state.logged_in = False
         st.rerun()
@@ -248,6 +459,7 @@ st.divider()
 if is_admin:
     tabs = st.tabs([
         "📄 正式税务发票/报价 & Xero导出", 
+        "💰 Xero 发票与收款实时看板",
         "📦 合同库存 & 维运网船期", 
         "🛠️ 已交付项目 & 3年质保",
         "👥 客户跟进 (CRM)", 
@@ -285,36 +497,39 @@ with tabs[0]:
         cust_addr = st.text_input("送货地址 (Delivery Address)", "Cromwell, Central Otago (Mainfreight Depot)")
         
         col_m, col_q = st.columns([3, 1])
+        cabin_models_list = list(STANDARD_CABIN_CATALOG.keys())
         with col_m:
-            selected_model = st.selectbox("选择箱房型号 (Cabin Model)", quote_model_options, index=1 if len(quote_model_options) > 1 else 0)
+            selected_model = st.selectbox("选择箱房型号 (1. Standard Cabins)", cabin_models_list, index=1)
         with col_q:
             qty = st.number_input("数量 (Qty)", min_value=1, value=1)
 
-        size_prefix = selected_model.split(" Standard")[0]
+        size_prefix = STANDARD_CABIN_CATALOG[selected_model]["size"]
 
         st.markdown("#### 2. 玻璃幕墙升级 (Curtain Wall Options)")
-        curtain_walls = {
-            "None (无玻璃幕墙)": 0,
-            "3m Curtain Wall (Includes 1 Window) - $1,899": 1899,
-            "4m Curtain Wall (Includes 1 Opening Glass Double Door) - $2,899": 2899,
-            "6m Curtain Wall (Includes 1 Double Door & 2 Windows) - $4,899": 4899,
-            "8m Curtain Wall (Includes 1 Opening Glass Double Door) - $6,899": 6899,
-            "12m Curtain Wall (Includes 2 Double Doors & 3 Windows) - $8,599": 8599,
-            "6m Curtain Wall (Frameless Glass) - $3,499": 3499
-        }
-        selected_cw = st.selectbox("选择玻璃幕墙 (Curtain Wall)", list(curtain_walls.keys()))
-        cw_price = curtain_walls[selected_cw]
+        cw_display_options = {"None (无玻璃幕墙)": ("", 0)}
+        for cw_name, cw_val in CURTAIN_WALL_CATALOG.items():
+            cw_display_options[f"{cw_name} - ${cw_val:,}"] = (cw_name, cw_val)
+        selected_cw_label = st.selectbox("选择玻璃幕墙 (Curtain Wall)", list(cw_display_options.keys()))
+        cw_clean_name, cw_price = cw_display_options[selected_cw_label]
 
-        st.markdown("#### 3. 玻璃门升级 (Glass Sliding & Opening Doors)")
-        col_d1, col_d2, col_d3 = st.columns(3)
+        st.markdown("#### 3. 门窗升级 (Glass Sliding & Opening Doors and Windows)")
+        col_d1, col_d2 = st.columns(2)
         with col_d1:
-            qty_single_door = st.number_input("单开门 Single (\$999)", min_value=0, value=0)
+            qty_steel_door = st.number_input("Steel Single Door (\$450)", min_value=0, value=0)
+            qty_single_door = st.number_input("Glass Door - Single Opening (\$999)", min_value=0, value=0)
+            qty_double_door = st.number_input("Glass Door - Double Opening (\$1,499)", min_value=0, value=0)
         with col_d2:
-            qty_double_door = st.number_input("双开门 Double (\$1,499)", min_value=0, value=0)
-        with col_d3:
-            qty_sliding_door = st.number_input("推拉门 Sliding (\$1,499)", min_value=0, value=0)
+            qty_sliding_door = st.number_input("Glass Door - Sliding Door (\$1,499)", min_value=0, value=0)
+            qty_win_white = st.number_input("Double Sliding Windows White (\$250)", min_value=0, value=0)
+            qty_win_black = st.number_input("Double Sliding Windows Black (\$250)", min_value=0, value=0)
 
         st.markdown("#### 4. 内外装饰板与地板 (按平米计价 + 颜色选择)")
+        col_cl1, col_cl2 = st.columns([1, 1.3])
+        with col_cl1:
+            sqm_ceiling = st.number_input("升级天花板 Ceiling Lining ($30/m²)", min_value=0.0, value=0.0, step=1.0)
+        with col_cl2:
+            color_ceiling = st.selectbox("天花板颜色 (Ceiling Colour)", ["Gloss White (亮白)"])
+
         col_iw1, col_iw2 = st.columns([1, 1.3])
         with col_iw1:
             sqm_int_wall = st.number_input("内墙装饰板 Interior Wall ($30/m²)", min_value=0.0, value=0.0, step=1.0)
@@ -327,12 +542,6 @@ with tabs[0]:
         with col_ew2:
             color_ext_wall = st.selectbox("外墙板颜色 (Exterior Wall Colour)", ["Light Grey Brick Pattern (浅灰砖纹)", "Oak Woodgrain (Oak木纹)", "Black & White Marble Pattern (黑白大理石斑点)"])
 
-        col_cl1, col_cl2 = st.columns([1, 1.3])
-        with col_cl1:
-            sqm_ceiling = st.number_input("升级天花板 Ceiling Lining ($30/m²)", min_value=0.0, value=0.0, step=1.0)
-        with col_cl2:
-            color_ceiling = st.selectbox("天花板颜色 (Ceiling Colour)", ["Gloss White (亮白)"])
-
         col_fl1, col_fl2 = st.columns([1, 1.3])
         with col_fl1:
             sqm_spc = st.number_input("石塑地板 SPC Flooring ($35/m²)", min_value=0.0, value=0.0, step=1.0)
@@ -340,30 +549,23 @@ with tabs[0]:
             color_spc = st.selectbox("地板颜色 (SPC Flooring Colour)", ["Light Grey Woodgrain (浅灰木纹)", "Oak Woodgrain (Oak木纹)"])
 
         st.markdown("#### 5. 屋顶升级与安装水电服务 (Roofing & Services)")
-        single_slope_prices = {"4m x 3m": 2499, "6m x 3m": 2999, "6m x 4m": 3499, "8m x 3m": 5499, "8m x 4m": 6499, "12m x 4m": 0}
-        double_slope_prices = {"4m x 3m": 4499, "6m x 3m": 6499, "6m x 4m": 7499, "8m x 3m": 8999, "8m x 4m": 10999, "12m x 4m": 12999}
         install_prices = {"4m x 3m": 1799, "6m x 3m": 1899, "6m x 4m": 2099, "8m x 3m": 2199, "8m x 4m": 2499, "12m x 4m": 2799}
-
-        s_roof_fee = single_slope_prices.get(size_prefix, 0)
-        d_roof_fee = double_slope_prices.get(size_prefix, 0)
         inst_fee = install_prices.get(size_prefix, 1899)
 
-        roof_options = {
-            "Standard Flat Roof (Included - $0)": 0,
-            f"Single-Slope Roof ({size_prefix}) - +${s_roof_fee:,}": s_roof_fee,
-            f"Double-Slope Roof ({size_prefix}) - +${d_roof_fee:,}": d_roof_fee
-        }
-        selected_roof = st.selectbox("屋顶类型 (Roofing Upgrade)", list(roof_options.keys()))
-        roof_price = roof_options[selected_roof]
+        roof_display_options = {"Standard Flat Roof - Included (\$0)": ("", 0)}
+        for r_name, r_val in ROOFING_CATALOG.items():
+            roof_display_options[f"{r_name} - +${r_val:,}"] = (r_name, r_val)
+        selected_roof_label = st.selectbox("屋顶类型 (Roofing Upgrade)", list(roof_display_options.keys()))
+        roof_clean_name, roof_price = roof_display_options[selected_roof_label]
 
-        add_install = st.checkbox(f"现场专业安装 Professional Installation ({size_prefix}: +${inst_fee:,} NZD)", value=False)
-        add_bath = st.checkbox("卫浴套件 Bathroom Setup (Shower, Basin, Toilet, Light, Power: +$2,800 NZD)", value=False)
-        add_elec = st.checkbox("电路套件 Electrical Kit (1 Light, 3 Power Points, Switch Box, Caravan Plug: +$1,999 NZD)", value=False)
+        add_install = st.checkbox(f"现场专业安装 Professional Installation Fee ({size_prefix}: +${inst_fee:,} NZD)", value=False)
+        add_bath = st.checkbox("卫浴套件 Bathroom Setup (Shower, Basin, Toilet, 1 Light, 2 Power Points: +$2,800 NZD)", value=False)
+        add_elec = st.checkbox("电路套件 Electrical Kit (1 Light, 3 Power Points, 1 Switch Box, 1 Caravan Connector: +$1,999 NZD)", value=False)
 
         st.markdown("#### 6. 运费、自定义项与折扣")
         col_c1, col_c2 = st.columns([2, 1])
         with col_c1:
-            custom_item_name = st.text_input("自定义附加项名称 (如: 2x Double-Glazed Sliding Windows)", "")
+            custom_item_name = st.text_input("自定义附加项名称 (如: Extra Custom Modification)", "")
         with col_c2:
             custom_item_price = st.number_input("自定义项不含税金额 (NZD)", value=0.0, step=10.0)
 
@@ -381,9 +583,6 @@ with tabs[0]:
         unit_price_nzd = float(catalog_info["price_nzd"])
         unit_cost_usd = float(catalog_info["cost_usd"])
 
-        if unit_price_nzd == 0.0:
-            unit_price_nzd = st.number_input(f"自定义型号【{selected_model}】单价 (NZD, 不含税)", min_value=0.0, value=5999.0, step=100.0)
-
         en_int_wall = color_int_wall.split(" (")[0]
         en_ext_wall = color_ext_wall.split(" (")[0]
         en_ceiling = color_ceiling.split(" (")[0]
@@ -393,29 +592,35 @@ with tabs[0]:
             {"desc": f"{selected_model} (Standard Flat Roof)", "qty": qty, "unit": unit_price_nzd, "total": unit_price_nzd * qty}
         ]
         if cw_price > 0:
-            line_items.append({"desc": selected_cw.split(" - $")[0], "qty": 1, "unit": cw_price, "total": cw_price})
+            line_items.append({"desc": cw_clean_name, "qty": 1, "unit": cw_price, "total": cw_price})
+        if qty_steel_door > 0:
+            line_items.append({"desc": "Steel Single Door (Single Opening)", "qty": qty_steel_door, "unit": 450, "total": 450 * qty_steel_door})
         if qty_single_door > 0:
-            line_items.append({"desc": "Glass Door - Single Opening", "qty": qty_single_door, "unit": 999, "total": 999 * qty_single_door})
+            line_items.append({"desc": "Glass Door (Single Opening)", "qty": qty_single_door, "unit": 999, "total": 999 * qty_single_door})
         if qty_double_door > 0:
-            line_items.append({"desc": "Glass Door - Double Opening", "qty": qty_double_door, "unit": 1499, "total": 1499 * qty_double_door})
+            line_items.append({"desc": "Glass Door (Double Opening)", "qty": qty_double_door, "unit": 1499, "total": 1499 * qty_double_door})
         if qty_sliding_door > 0:
-            line_items.append({"desc": "Glass Door - Sliding Door", "qty": qty_sliding_door, "unit": 1499, "total": 1499 * qty_sliding_door})
-        if sqm_int_wall > 0:
-            line_items.append({"desc": f"Interior Wall Lining - {en_int_wall} ({sqm_int_wall:g} sqm)", "qty": sqm_int_wall, "unit": 30, "total": 30 * sqm_int_wall})
-        if sqm_ext_wall > 0:
-            line_items.append({"desc": f"Exterior Wall Lining - {en_ext_wall} ({sqm_ext_wall:g} sqm)", "qty": sqm_ext_wall, "unit": 30, "total": 30 * sqm_ext_wall})
+            line_items.append({"desc": "Glass Door (Sliding Door)", "qty": qty_sliding_door, "unit": 1499, "total": 1499 * qty_sliding_door})
+        if qty_win_white > 0:
+            line_items.append({"desc": "Double Sliding Windows White", "qty": qty_win_white, "unit": 250, "total": 250 * qty_win_white})
+        if qty_win_black > 0:
+            line_items.append({"desc": "Double Sliding Windows Black", "qty": qty_win_black, "unit": 250, "total": 250 * qty_win_black})
         if sqm_ceiling > 0:
             line_items.append({"desc": f"Interior Ceiling Lining - {en_ceiling} ({sqm_ceiling:g} sqm)", "qty": sqm_ceiling, "unit": 30, "total": 30 * sqm_ceiling})
+        if sqm_int_wall > 0:
+            line_items.append({"desc": f"Interior Wall Lining (Wainscoting) - {en_int_wall} ({sqm_int_wall:g} sqm)", "qty": sqm_int_wall, "unit": 30, "total": 30 * sqm_int_wall})
+        if sqm_ext_wall > 0:
+            line_items.append({"desc": f"Exterior Wall Lining (Wainscoting) - {en_ext_wall} ({sqm_ext_wall:g} sqm)", "qty": sqm_ext_wall, "unit": 30, "total": 30 * sqm_ext_wall})
         if sqm_spc > 0:
             line_items.append({"desc": f"SPC Flooring - {en_spc} ({sqm_spc:g} sqm)", "qty": sqm_spc, "unit": 35, "total": 35 * sqm_spc})
         if roof_price > 0:
-            line_items.append({"desc": selected_roof.split(" - +$")[0], "qty": 1, "unit": roof_price, "total": roof_price})
+            line_items.append({"desc": roof_clean_name, "qty": 1, "unit": roof_price, "total": roof_price})
         if add_install:
-            line_items.append({"desc": f"Professional On-Site Installation ({size_prefix})", "qty": 1, "unit": inst_fee, "total": inst_fee})
+            line_items.append({"desc": f"Professional Installation Fee ({size_prefix})", "qty": 1, "unit": inst_fee, "total": inst_fee})
         if add_bath:
-            line_items.append({"desc": "Bathroom Setup (Shower, Basin, Toilet, Light, Power)", "qty": 1, "unit": 2800, "total": 2800})
+            line_items.append({"desc": "Bathroom Setup (Shower, Basin, Toilet, 1 Light, 2 Power Points)", "qty": 1, "unit": 2800, "total": 2800})
         if add_elec:
-            line_items.append({"desc": "Electrical Kit (Light, 3 Power Points, Switch Box, Caravan Plug)", "qty": 1, "unit": 1999, "total": 1999})
+            line_items.append({"desc": "Electrical Kit (1 Light, 3 Power Points, 1 Switch Box, 1 Caravan Connector)", "qty": 1, "unit": 1999, "total": 1999})
         if custom_item_name.strip() and custom_item_price != 0:
             line_items.append({"desc": custom_item_name.strip(), "qty": 1, "unit": custom_item_price, "total": custom_item_price})
         if delivery_fee > 0:
@@ -655,7 +860,7 @@ with tabs[0]:
             if deposit_pct == 100:
                 terms_text = f"Terms & Conditions: 100% full payment (${deposit_amt:,.2f} NZD incl. GST) is required to lock in the order and schedule freight dispatch. Upon payment, this document serves as a valid Tax Invoice for New Zealand GST purposes."
             else:
-                terms_text = f"Terms & Conditions: A 50% deposit (\${deposit_amt:,.2f} NZD incl. GST) is required to lock in the order. Remaining 50% balance payable prior to dispatch/delivery. This document serves as a valid Tax Invoice for New Zealand GST purposes."
+                terms_text = f"Terms & Conditions: A 50% deposit (${deposit_amt:,.2f} NZD incl. GST) is required to lock in the order. Remaining 50% balance payable prior to dispatch/delivery. This document serves as a valid Tax Invoice for New Zealand GST purposes."
             pdf.multi_cell(182, 4.2, terms_text)
 
             return bytes(pdf.output())
@@ -682,296 +887,145 @@ with tabs[0]:
         with col_b2:
             st.download_button("📊 导出 Xero 逐行标准 CSV", data=xero_df.to_csv(index=False).encode("utf-8"), file_name=f"Xero_{doc_number}_{cust_name}.csv", mime="text/csv")
 
-# --- 模块 2：主要产品库存 & 批次在途追踪 (不含成本价格，同步报价主力品种) ---
-with tabs[1]:
-    st.subheader("📦 Silverdale 主要产品库存 & 批次在途追踪（云端实时同步）")
-
-    col_s1, col_s2 = st.columns([1.3, 3])
-    with col_s1:
-        if is_admin and st.button("🔄 一键同步报价单主力产品型号"):
-            existing_models = set(df_inv["型号 Model"].dropna().astype(str).tolist())
-            new_rows = []
-            for m_name in quote_model_options:
-                if m_name not in existing_models:
-                    new_rows.append({
-                        "id": None,
-                        "型号 Model": m_name,
-                        "现货数量 In Stock": 0,
-                        "在途数量 In Transit": 0,
-                        "货柜号 Container": "",
-                        "预计到港 ETA": ""
-                    })
-                    existing_models.add(m_name)
-            if new_rows:
-                if cloud_connected:
-                    insert_payload = [{
-                        "model": r["型号 Model"],
-                        "in_stock": 0,
-                        "in_transit": 0,
-                        "container": "",
-                        "eta": ""
-                    } for r in new_rows]
-                    supabase.table("inventory").insert(insert_payload).execute()
-                    st.success(f"✅ 已同步 {len(new_rows)} 个主力产品型号到云端库存！")
-                    st.rerun()
-                else:
-                    df_inv = pd.concat([df_inv, pd.DataFrame(new_rows)], ignore_index=True)
-            else:
-                st.info("所有主力产品型号均已在当前库存列表中。")
-    with col_s2:
-        st.caption("💡 无论同一批有几条货柜，均可在【在途数量】填该品种在途总数，并在【货柜号】中用逗号列出多个柜号（如 FFAU7196428, TGBU8823109）。")
-
-    display_inv = df_inv[["型号 Model", "现货数量 In Stock", "在途数量 In Transit", "货柜号 Container", "预计到港 ETA"]].copy()
-    edited_inv = st.data_editor(
-        display_inv,
-        num_rows="dynamic" if is_admin else "fixed",
-        use_container_width=True,
-        disabled=not is_admin,
-        key="main_inventory_editor",
-        column_config={
-            "型号 Model": st.column_config.TextColumn("主要产品型号 Model", required=True, width="large"),
-            "现货数量 In Stock": st.column_config.NumberColumn("现货数量 In Stock", min_value=0, step=1, default=0),
-            "在途数量 In Transit": st.column_config.NumberColumn("在途总数量 In Transit", min_value=0, step=1, default=0),
-            "货柜号 Container": st.column_config.TextColumn("在途货柜号 / 批次", help="多条货柜可用逗号分隔", default=""),
-            "预计到港 ETA": st.column_config.TextColumn("预计到港 ETA", help="格式: YYYY-MM-DD", default=""),
-        }
-    )
-    
-    if is_admin and st.button("💾 保存库存修改到云端数据库", type="primary"):
-        if cloud_connected:
-            clean_inv = edited_inv.dropna(subset=["型号 Model"]).copy()
-            clean_inv["型号 Model"] = clean_inv["型号 Model"].astype(str).str.strip()
-            clean_inv = clean_inv[clean_inv["型号 Model"] != ""]
-
-            # 安全清空旧记录再写入最新干净数据，彻底防止重复
-            supabase.table("inventory").delete().neq("id", -1).execute()
-            if not clean_inv.empty:
-                records_to_insert = []
-                for _, r in clean_inv.iterrows():
-                    records_to_insert.append({
-                        "model": str(r["型号 Model"]).strip(),
-                        "in_stock": int(r["现货数量 In Stock"] or 0),
-                        "in_transit": int(r["在途数量 In Transit"] or 0),
-                        "container": str(r["货柜号 Container"] or "").strip(),
-                        "eta": str(r["预计到港 ETA"] or "").strip(),
-                    })
-                supabase.table("inventory").insert(records_to_insert).execute()
-            st.success("✅ 库存修改已永久保存至云端！")
-            st.rerun()
-        else:
-            st.error("当前云端数据库未连接，请先核对 Secrets 里的 SUPABASE_KEY。")
-    
-    st.markdown("### 🚢 维运网货柜实时动态直达")
-    c_num = st.text_input("输入要查询的货柜号 / 提单号", "FFAU7196428")
-    st.link_button(f"🔍 前往维运网追踪货柜 [{c_num}] 船期与靠泊状态", "https://weiyun001.com")
-
-# --- 模块 3：已完成项目（供货 / 供货+安装）与 3 年质保追踪（自动扣减库存 & 关联 Xero） ---
-with tabs[2]:
-    st.subheader("🛠️ 已交付项目清单 & 3 年质保期追踪（每交付 1 套自动扣减现货库存）")
-
-    stock_model_choices = df_inv["型号 Model"].dropna().astype(str).tolist() if not df_inv.empty else quote_model_options
-
-    with st.expander("➕ 登记新交付项目（提交后自动扣减对应现货库存并开启 3 年质保）", expanded=True):
-        with st.form("form_delivered_project", clear_on_submit=True):
-            fc1, fc2, fc3 = st.columns(3)
-            with fc1:
-                p_cust_name = st.text_input("客户姓名 / 公司名 (Xero Contact) *", placeholder="例如: Dave Mount")
-                p_phone = st.text_input("联系电话 Phone", placeholder="例如: 021 123 4567")
-                p_email = st.text_input("电子邮箱 Email", placeholder="例如: dave@example.co.nz")
-            with fc2:
-                p_xero_inv = st.text_input("关联 Xero 发票号 (Invoice #)", placeholder="例如: INV-20261218-01")
-                p_service_type = st.selectbox("交付类型", ["供货+安装 (Supply & Install)", "单纯供货 (Supply Only)"])
-                p_address = st.text_input("项目 / 送货地址 Site Address", placeholder="例如: Cromwell / Auckland")
-            with fc3:
-                p_model = st.selectbox("交付主要产品型号 *", stock_model_choices)
-                p_qty = st.number_input("交付数量（自动扣减对应现货）", min_value=1, step=1, value=1)
-                p_deliv_date = st.date_input("交付 / 安装完成日期（质保起算日）", value=nz_now.date())
-
-            p_notes = st.text_input("项目配置备注（如：双层滑门、仅外墙装饰板、LBP地基信息等）")
-            p_auto_deduct = st.checkbox("自动从 Silverdale 现货库存扣减对应数量", value=True)
-
-            submit_proj = st.form_submit_button("✅ 确认交付并同步扣减库存", type="primary")
-
-            if submit_proj:
-                if not p_cust_name.strip() or not p_model.strip():
-                    st.error("请填写【客户姓名】和【交付主要产品型号】！")
-                elif not cloud_connected:
-                    st.error("当前云端数据库未连接，无法保存交付项目。")
-                else:
-                    try:
-                        # 精确计算 3 年质保到期日（兼容闰年 2 月 29 日）
-                        try:
-                            warranty_end = p_deliv_date.replace(year=p_deliv_date.year + 3)
-                        except ValueError:
-                            warranty_end = p_deliv_date.replace(year=p_deliv_date.year + 3, day=28)
-
-                        payload = {
-                            "xero_invoice": p_xero_inv.strip(),
-                            "customer_name": p_cust_name.strip(),
-                            "phone": p_phone.strip(),
-                            "email": p_email.strip(),
-                            "site_address": p_address.strip(),
-                            "service_type": p_service_type,
-                            "model": p_model.strip(),
-                            "quantity": int(p_qty),
-                            "delivery_date": p_deliv_date.isoformat(),
-                            "warranty_end_date": warranty_end.isoformat(),
-                            "notes": p_notes.strip(),
-                        }
-                        supabase.table("delivered_projects").insert(payload).execute()
-
-                        # 自动扣减 Silverdale 现货库存
-                        if p_auto_deduct:
-                            st_res = supabase.table("inventory").select("*").eq("model", p_model.strip()).execute()
-                            if st_res.data:
-                                row_data = st_res.data[0]
-                                old_stock = int(row_data.get("in_stock") or 0)
-                                new_stock = max(0, old_stock - int(p_qty))
-                                supabase.table("inventory").update({"in_stock": new_stock}).eq("id", row_data["id"]).execute()
-                                if old_stock < int(p_qty):
-                                    st.warning(f"⚠️ 交付记录已保存，但原现货库存不足（原库存 {old_stock}），已归零。")
-                                else:
-                                    st.success(f"✅ 已登记交付！现货库存【{p_model}】已自动减 {p_qty}（剩余 {new_stock}），3 年质保期至 {warranty_end}。")
-                            else:
-                                st.warning("⚠️ 交付记录已保存，但库存表中暂未找到该型号（请先在库存表同步型号），未自动扣减库存。")
-                        else:
-                            st.success(f"✅ 已登记交付（未扣减库存），3 年质保期至 {warranty_end}。")
-
-                        st.rerun()
-                    except Exception as e:
-                        st.error(f"登记交付项目失败：{e}")
-
-    # 展示已交付项目台账
-    if not df_proj.empty:
-        today_nz = nz_now.date()
-
-        def format_warranty(end_str):
-            try:
-                end_d = date.fromisoformat(str(end_str)[:10])
-                days_left = (end_d - today_nz).days
-                if days_left < 0:
-                    return f"🔴 已过保 ({abs(days_left)}天前)"
-                elif days_left <= 90:
-                    return f"🟡 即将到期 (剩{days_left}天)"
-                else:
-                    return f"🟢 质保中 (剩{days_left}天)"
-            except Exception:
-                return "未知"
-
-        df_proj["warranty_status"] = df_proj["warranty_end_date"].apply(format_warranty)
-
-        col_f1, col_f2 = st.columns([1, 2])
-        with col_f1:
-            f_service = st.selectbox("筛选交付类型", ["全部", "供货+安装 (Supply & Install)", "单纯供货 (Supply Only)"])
-        with col_f2:
-            f_search = st.text_input("🔍 搜索客户姓名 / Xero 发票号 / 地址 / 型号", "")
-
-        view_proj = df_proj.copy()
-        if f_service != "全部":
-            view_proj = view_proj[view_proj["service_type"] == f_service]
-        if f_search.strip():
-            kw = f_search.strip().lower()
-            view_proj = view_proj[
-                view_proj["customer_name"].astype(str).str.lower().str.contains(kw) |
-                view_proj["xero_invoice"].astype(str).str.lower().str.contains(kw) |
-                view_proj["site_address"].astype(str).str.lower().str.contains(kw) |
-                view_proj["model"].astype(str).str.lower().str.contains(kw)
-            ]
-
-        cols_to_show = [
-            "delivery_date", "warranty_end_date", "warranty_status",
-            "xero_invoice", "customer_name", "phone", "email",
-            "service_type", "model", "quantity", "site_address", "notes"
-        ]
-        st.dataframe(
-            view_proj[cols_to_show],
-            use_container_width=True,
-            hide_index=True,
-            column_config={
-                "delivery_date": "交付日期",
-                "warranty_end_date": "3年质保到期日",
-                "warranty_status": "质保状态",
-                "xero_invoice": "Xero 发票号",
-                "customer_name": "客户姓名",
-                "phone": "电话",
-                "email": "邮箱",
-                "service_type": "交付类型",
-                "model": "产品型号",
-                "quantity": "数量",
-                "site_address": "项目/送货地址",
-                "notes": "配置备注",
-            }
-        )
-
-        # 一键导出 Xero Contacts & 质保台账 CSV
-        xero_contacts_csv = pd.DataFrame({
-            "*ContactName": view_proj["customer_name"],
-            "EmailAddress": view_proj["email"],
-            "PhoneNumber": view_proj["phone"],
-            "POAddressLine1": view_proj["site_address"],
-            "XeroInvoiceRef": view_proj["xero_invoice"],
-            "ServiceType": view_proj["service_type"],
-            "ProductModel": view_proj["model"],
-            "DeliveryDate": view_proj["delivery_date"],
-            "WarrantyEndDate": view_proj["warranty_end_date"],
-        }).to_csv(index=False).encode("utf-8-sig")
-
-        st.download_button(
-            label="📥 导出已交付客户与3年质保台账 CSV（可直接导入 Xero Contacts）",
-            data=xero_contacts_csv,
-            file_name=f"Magixity_Delivered_Warranty_{date_code}.csv",
-            mime="text/csv",
-        )
-    else:
-        st.info("暂无已交付项目记录，上方填写交付信息并提交后，将自动扣减对应现货库存并开始计算 3 年质保期。")
-
-# --- 模块 4：CRM 客户管理 (云端永久同步) ---
-with tabs[3]:
-    st.subheader("全渠道客户询盘与定金跟进表 (所有人可新增与更新状态)")
-    display_crm = df_crm.drop(columns=["id"], errors="ignore")
-    edited_crm = st.data_editor(display_crm, num_rows="dynamic", use_container_width=True)
-    if st.button("💾 保存客户跟进记录到云端数据库"):
-        if cloud_connected:
-            for idx, r in edited_crm.iterrows():
-                db_row = {
-                    "name": str(r["客户姓名 Name"]),
-                    "phone": str(r["电话 Phone"]),
-                    "source": str(r["来源 Source"]),
-                    "model": str(r["意向型号 Model"]),
-                    "location": str(r["送货地 Location"]),
-                    "status": str(r["状态 Status"]),
-                    "notes": str(r["备注 Notes"])
-                }
-                if idx < len(df_crm):
-                    rec_id = int(df_crm.iloc[idx]["id"])
-                    supabase.table("crm").update(db_row).eq("id", rec_id).execute()
-                else:
-                    supabase.table("crm").insert(db_row).execute()
-            st.success("✅ 客户记录已永久保存至云端！")
-            st.rerun()
-        else:
-            st.error("当前云端数据库未连接，请先核对 Secrets 里的 SUPABASE_KEY。")
-
-# --- 仅管理员可见：广告 ROI 与 Hostinger 官网联动 ---
+# --- 新增模块：Xero 发票与收款实时看板（免费 Standard OAuth 2.0，仅管理员可见） ---
 if is_admin:
-    with tabs[4]:
-        st.subheader("各平台广告投入与真实成单回报率 (ROI)")
-        display_ads = df_ads.drop(columns=["id"], errors="ignore")
-        edited_ads = st.data_editor(display_ads, num_rows="dynamic", use_container_width=True)
-        if st.button("💾 保存广告数据到云端"):
-            if cloud_connected:
-                for idx, r in edited_ads.iterrows():
-                    db_row = {
-                        "platform": str(r["平台 Platform"]),
-                        "spend_nzd": float(r["本月花费 Spend(NZD)"]),
-                        "leads": int(r["带来询盘 Leads"]),
-                        "deals": int(r["已成交 Deals"])
-                    }
-                    if idx < len(df_ads):
-                        rec_id = int(df_ads.iloc[idx]["id"])
-                        supabase.table("ads").update(db_row).eq("id", rec_id).execute()
+    with tabs[1]:
+        st.subheader("💰 Xero 销售发票与收款状态实时看板")
+
+        if not xero_configured:
+            st.info(
+                "尚未配置 Xero OAuth 2.0 密钥：请在 Streamlit Cloud 后台 Settings -> Secrets 中添加 "
+                "XERO_CLIENT_ID、XERO_CLIENT_SECRET 和 XERO_REDIRECT_URI 后保存。"
+            )
+        elif xero_err_msg == "NEED_AUTH":
+            st.warning("🔐 密钥已就绪！请点击下方按钮登录 Xero 完成一次授权（授权后系统将自动永久续期）：")
+            st.link_button("🔗 点击连接并授权 Xero 账套", get_xero_auth_url(), type="primary")
+        elif xero_err_msg:
+            st.error(f"❌ {xero_err_msg}")
+            st.link_button("🔄 重新授权 Xero 账套", get_xero_auth_url())
+        elif xero_raw_list is not None:
+            col_xr1, col_xr2 = st.columns([1, 4])
+            with col_xr1:
+                if st.button("🔄 立即刷新 Xero 最新数据", type="primary"):
+                    fetch_xero_invoices_oauth.clear()
+                    st.rerun()
+            with col_xr2:
+                st.caption("数据直接从 Xero 云端账套实时拉取，包含所有已开具发票的含税总额、已收款金额、未收尾款及每笔收款日期。")
+
+            if len(xero_raw_list) == 0:
+                st.info("当前 Xero 账套中暂无有效销售发票。")
+            else:
+                xero_table_rows = []
+                today_nz = nz_now.date()
+                for inv in xero_raw_list:
+                    inv_no = str(inv.get("InvoiceNumber", ""))
+                    contact_name = inv.get("Contact", {}).get("Name", "")
+                    ref_str = str(inv.get("Reference", ""))
+                    status_raw = inv.get("Status", "")
+                    inv_date = parse_xero_date(inv.get("DateString") or inv.get("Date"))
+                    due_date = parse_xero_date(inv.get("DueDateString") or inv.get("DueDate"))
+                    total_amt = float(inv.get("Total", 0) or 0)
+                    paid_amt = float(inv.get("AmountPaid", 0) or 0)
+                    due_amt = float(inv.get("AmountDue", 0) or 0)
+
+                    is_overdue = False
+                    if status_raw == "PAID":
+                        status_cn = "✅ 已全额付清"
+                    elif status_raw == "AUTHORISED":
+                        if due_date and due_date < today_nz.isoformat() and due_amt > 0:
+                            status_cn = "🔴 逾期未付清"
+                            is_overdue = True
+                        elif paid_amt > 0:
+                            status_cn = "🟡 部分已付"
+                        else:
+                            status_cn = "⏳ 待收款"
+                    elif status_raw == "SUBMITTED":
+                        status_cn = "📋 待审批"
                     else:
-                        supabase.table("ads").insert(db_row).execute()
-                st.success("✅ 广告数据已保存！")
-                st.rerun()
-        total_spend = edited_ads["本月花费 Spend(NZD)"].sum() if not edited_ads.empty else 0
+                        status_cn = "📝 草稿 (Draft)"
+
+                    payments_list = inv.get("Payments", []) or []
+                    pay_details = []
+                    for p in payments_list:
+                        p_date = parse_xero_date(p.get("Date"))
+                        p_val = float(p.get("Amount", 0) or 0)
+                        pay_details.append(f"{p_date}: ${p_val:,.2f}")
+                    pay_history_str = " | ".join(pay_details) if pay_details else "暂无付款记录"
+
+                    xero_table_rows.append({
+                        "发票号 Invoice #": inv_no,
+                        "客户名称 Contact": contact_name,
+                        "参考备注 Ref": ref_str,
+                        "开票日期": inv_date,
+                        "到期日 Due": due_date,
+                        "收款状态": status_cn,
+                        "含税总额 Total": total_amt,
+                        "已收款 Paid": paid_amt,
+                        "待收尾款 Due": due_amt,
+                        "收款流水明细": pay_history_str,
+                        "_raw_status": status_raw,
+                        "_overdue": is_overdue,
+                    })
+
+                df_xero_live = pd.DataFrame(xero_table_rows).sort_values(by="开票日期", ascending=False)
+
+                m1, m2, m3, m4 = st.columns(4)
+                total_invoiced = df_xero_live[df_xero_live["_raw_status"].isin(["AUTHORISED", "PAID"])]["含税总额 Total"].sum()
+                total_collected = df_xero_live["已收款 Paid"].sum()
+                total_receivable = df_xero_live[df_xero_live["_raw_status"] == "AUTHORISED"]["待收尾款 Due"].sum()
+                overdue_count = int(df_xero_live["_overdue"].sum())
+
+                m1.metric("已审批发票总额 (incl. GST)", f"${total_invoiced:,.2f} NZD")
+                m2.metric("累计已收款 (Paid)", f"${total_collected:,.2f} NZD")
+                m3.metric("当前应收尾款 (Amount Due)", f"${total_receivable:,.2f} NZD")
+                m4.metric("逾期未付清发票", f"{overdue_count} 张")
+
+                xf1, xf2 = st.columns([1, 2])
+                with xf1:
+                    x_filter = st.selectbox("筛选发票状态", ["全部", "待收款 / 部分已付 (AUTHORISED)", "已全额付清 (PAID)", "草稿 (DRAFT)"])
+                with xf2:
+                    x_search = st.text_input("🔍 搜索客户名称 / 发票号 / 备注", "")
+
+                filtered_xero = df_xero_live.copy()
+                if x_filter == "待收款 / 部分已付 (AUTHORISED)":
+                    filtered_xero = filtered_xero[filtered_xero["_raw_status"] == "AUTHORISED"]
+                elif x_filter == "已全额付清 (PAID)":
+                    filtered_xero = filtered_xero[filtered_xero["_raw_status"] == "PAID"]
+                elif x_filter == "草稿 (DRAFT)":
+                    filtered_xero = filtered_xero[filtered_xero["_raw_status"] == "DRAFT"]
+
+                if x_search.strip():
+                    kw = x_search.strip().lower()
+                    filtered_xero = filtered_xero[
+                        filtered_xero["客户名称 Contact"].str.lower().str.contains(kw) |
+                        filtered_xero["发票号 Invoice #"].str.lower().str.contains(kw) |
+                        filtered_xero["参考备注 Ref"].str.lower().str.contains(kw)
+                    ]
+
+                show_x_cols = [
+                    "发票号 Invoice #", "客户名称 Contact", "收款状态",
+                    "含税总额 Total", "已收款 Paid", "待收尾款 Due",
+                    "开票日期", "到期日 Due", "收款流水明细"
+                ]
+                st.dataframe(
+                    filtered_xero[show_x_cols],
+                    use_container_width=True,
+                    hide_index=True,
+                    column_config={
+                        "含税总额 Total": st.column_config.NumberColumn(format="$%.2f"),
+                        "已收款 Paid": st.column_config.NumberColumn(format="$%.2f"),
+                        "待收尾款 Due": st.column_config.NumberColumn(format="$%.2f"),
+                    }
+                )
+
+inv_tab_idx = 2 if is_admin else 1
+proj_tab_idx = 3 if is_admin else 2
+crm_tab_idx = 4 if is_admin else 3
+
+# --- 模块 2：最新 31 个报价实物单项库存 & 批次在途追踪 ---
+with tabs[inv_tab_idx]:
+    st.subheader("📦 Silverdale 现货库存 & 批次在途追踪（与最新 Excel 全部 31 个实物单项同步）")
+
+    col_s1, col_s2 = st.columns([1.6, 3])
+    with col_s1:
+        if is_admin and st.button("🔄 一
