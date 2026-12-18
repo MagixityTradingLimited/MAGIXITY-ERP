@@ -682,11 +682,11 @@ with tabs[0]:
                 extra_lights_qty = st.number_input("额外增加灯具 Extra Lights (+$150/个)", min_value=0, value=0, step=1)
             with col_el2:
                 extra_sockets_qty = st.number_input("额外增加插座 Extra Power Points (+$120/个)", min_value=0, value=0, step=1)
-            col_gt1, col_gt2 = st.columns(2)
-            with col_gt1:
-                qty_gutter_b = st.number_input("雨水槽 Rainwater Gutter - Black ($240/套)", min_value=0, value=0, step=1)
-            with col_gt2:
-                qty_gutter_w = st.number_input("雨水槽 Rainwater Gutter - White ($240/套)", min_value=0, value=0, step=1)
+        col_gt1, col_gt2 = st.columns(2)
+        with col_gt1:
+            qty_gutter_b = st.number_input("雨水槽 Rainwater Gutter - Black ($240/套)", min_value=0, value=0, step=1)
+        with col_gt2:
+            qty_gutter_w = st.number_input("雨水槽 Rainwater Gutter - White ($240/套)", min_value=0, value=0, step=1)
         
         st.markdown("#### 7. 运费、自定义附加项与折扣")
         if "custom_addons" not in st.session_state:
@@ -740,7 +740,7 @@ with tabs[0]:
             max_disc = 20 if is_admin else 5
             discount_pct = st.slider("整单折扣比例 Discount (员工上限5%, 管理员20%)", 0, max_disc, 0)
         with col_dep:
-            deposit_pct = st.radio("锁单定金比例", [50, 100], index=1, horizontal=True)
+            deposit_pct = st.radio("锁单定金比例", [50, 100], index=0, horizontal=True)
 
     with c2:
         en_int_wall = color_int_wall.split(" (")[0]
