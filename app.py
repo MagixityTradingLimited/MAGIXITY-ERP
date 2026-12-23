@@ -39,6 +39,36 @@ st.markdown("""<style>
 [data-testid="stMetricDelta"] {color:#d7b976 !important;}
 [data-testid="stImage"] img {object-fit:contain;max-width:100%;height:auto;border-radius:0;box-shadow:none;}
 [data-testid="stRadio"] [role="radio"][aria-checked="true"] {border-color:#b49a60;}
+
+/* V2.1.1: scoped contrast fixes; keep light controls separate. */
+[data-testid="stRadio"] [data-testid="stMarkdownContainer"],
+[data-testid="stRadio"] [data-testid="stMarkdownContainer"] *,
+[data-testid="stRadio"] label, [data-testid="stRadio"] label p,
+[data-testid="stCheckbox"] label p, [data-testid="stToggle"] label p,
+[data-testid="stCaptionContainer"], [data-testid="stCaptionContainer"] p,
+[data-testid="stExpander"] summary, [data-testid="stExpander"] summary p {
+ color:#edf0f3 !important;
+}
+[data-testid="stRadio"] label:has(input:checked) [data-testid="stMarkdownContainer"] *,
+[data-testid="stRadio"] label:has([aria-checked="true"]) [data-testid="stMarkdownContainer"] * {color:#e3c98d !important;}
+[data-testid="stMetric"] [data-testid="stMetricLabel"],
+[data-testid="stMetric"] [data-testid="stMetricLabel"] *,
+[data-testid="stMetric"] [data-testid="stMetricValue"],
+[data-testid="stMetric"] [data-testid="stMetricValue"] * {color:#f4f6f8 !important;}
+[data-testid="stMetric"] [data-testid="stMetricDelta"],
+[data-testid="stMetric"] [data-testid="stMetricDelta"] * {color:#e3c98d !important;background:transparent !important;}
+[data-testid="stAlert"] [data-testid="stMarkdownContainer"],
+[data-testid="stAlert"] [data-testid="stMarkdownContainer"] * {color:#202830 !important;}
+[data-testid="stSegmentedControl"] button {background:#d8dce0 !important;color:#182027 !important;border-color:#858b91 !important;}
+[data-testid="stSegmentedControl"] button * {color:inherit !important;}
+[data-testid="stSegmentedControl"] button[aria-pressed="true"] {background:#e3c98d !important;color:#181b20 !important;border-color:#e3c98d !important;}
+[data-testid="stTextInput"] input, [data-testid="stNumberInput"] input,
+[data-testid="stTextArea"] textarea {color:#182027 !important;background:#f5f6f7 !important;}
+[data-testid="stSelectbox"] [data-baseweb="select"] > div,
+[data-testid="stMultiSelect"] [data-baseweb="select"] > div {color:#182027 !important;background:#f5f6f7 !important;}
+[data-testid="stTextInput"] input::placeholder, [data-testid="stTextArea"] textarea::placeholder {color:#606872 !important;opacity:1;}
+[data-testid="stSidebar"] [data-testid="stMarkdownContainer"] > p {color:#edf0f3;}
+[data-testid="stSidebar"] [data-testid="stAlert"] [data-testid="stMarkdownContainer"] > p {color:#202830 !important;}
 </style>""", unsafe_allow_html=True)
 head_l, head_m, head_r = st.columns([2,3,2], vertical_alignment="center")
 with head_l:
