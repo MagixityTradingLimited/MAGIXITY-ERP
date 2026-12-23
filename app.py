@@ -8,6 +8,8 @@ import secrets
 import hmac
 import hashlib
 import uuid
+import base64
+import copy
 from pathlib import Path
 import urllib.parse
 import requests
@@ -24,29 +26,42 @@ st.set_page_config(page_title="Magixity 业务智能中台", page_icon="🏢", l
 # V2.0 metallic brand header
 LOGO_PATH = Path(__file__).resolve().parent / "LOGO.jpg"
 st.markdown("""<style>
-.stApp {background: repeating-linear-gradient(0deg,#24282d 0px,#292d32 2px,#24282d 4px); color:#edf0f3;}
-[data-testid="stSidebar"] {background:linear-gradient(120deg,#30363c,#171b20); border-right:2px solid #89939d;}
-[data-testid="stHeader"] {background:#252a30;}
-.stButton button,.stDownloadButton button {background:linear-gradient(160deg,#e2e6e9,#a1aab3);color:#182028;border:1px solid #e1e5e8;box-shadow:0 2px 5px #111;}
-[data-testid="stMetric"], [data-testid="stExpander"] {border:1px solid #737e89;border-radius:8px;padding:10px;background:#30363c;}
-.stApp h1,.stApp h2,.stApp h3,.stApp p,.stApp label {color:#edf0f3;}
+.stApp, [data-testid="stHeader"], [data-testid="stSidebar"] {background:#181b20;color:#edf0f3;}
+[data-testid="stSidebar"] {border-right:1px solid #555b62;}
+[data-testid="stMainBlockContainer"] {padding-top:2rem;}
+.stApp h1,.stApp h2,.stApp h3,.stApp h4,[data-testid="stWidgetLabel"] p {color:#edf0f3;}
+[data-testid="stMetric"], [data-testid="stExpander"] {border:1px solid #62676e;border-radius:6px;padding:8px;background:#22262b;}
+.stButton button,.stDownloadButton button,.stFormSubmitButton button {background:repeating-linear-gradient(0deg,#bfc4ca,#e2e5e8 2px,#c9ced3 4px);color:#172027;border:1px solid #727a82;}
+.stButton button p,.stDownloadButton button p,.stFormSubmitButton button p {color:#172027 !important;}
+[data-testid="stAlert"] {border:1px solid #88949f;border-radius:6px;overflow-wrap:anywhere;}
+[data-testid="stAlert"] [data-testid="stMarkdownContainer"] * {color:#202830 !important;}
+[data-testid="stAlert"] [data-testid="stMarkdownContainer"] {color:#202830 !important;}
+[data-testid="stMetricDelta"] {color:#d7b976 !important;}
+[data-testid="stImage"] img {object-fit:contain;max-width:100%;height:auto;border-radius:0;box-shadow:none;}
+[data-testid="stRadio"] [role="radio"][aria-checked="true"] {border-color:#b49a60;}
 </style>""", unsafe_allow_html=True)
-head_l, head_m, head_r = st.columns([2,3,2])
+head_l, head_m, head_r = st.columns([2,3,2], vertical_alignment="center")
 with head_l:
     if LOGO_PATH.is_file():
-        st.image(str(LOGO_PATH), width=180)
+        st.image(str(LOGO_PATH), width=200)
     else:
         st.title("MAGIXITY")
 with head_r:
-    language = st.radio("Language / 语言", ["中文", "English"], horizontal=True, key="ui_language")
+    if hasattr(st, "segmented_control"):
+        language = st.segmented_control("Language / 语言", ["中文", "English"], default="中文", key="ui_language", selection_mode="single") or "中文"
+    else:
+        language = st.radio("Language / 语言", ["中文", "English"], horizontal=True, key="ui_language")
     if st.session_state.get("logged_in"):
-        st.caption(st.session_state.get("username", ""))
-        if st.button("退出登录" if language == "中文" else "Logout", key="header_logout"):
-            for key in list(st.session_state.keys()):
-                if key != "ui_language":
-                    del st.session_state[key]
-            st.query_params.clear()
-            st.rerun()
+        account_col, logout_col = st.columns(2)
+        with account_col:
+            st.caption(st.session_state.get("username", ""))
+        with logout_col:
+            if st.button("退出登录" if language == "中文" else "Logout", key="header_logout"):
+                for key in list(st.session_state.keys()):
+                    if key != "ui_language":
+                        del st.session_state[key]
+                st.query_params.clear()
+                st.rerun()
 def tr(zh, en):
     return zh if language == "中文" else en
 
@@ -159,7 +174,7 @@ def clean_ascii(val: str) -> str:
 
 @st.cache_resource
 def init_supabase() -> Client:
-    raw_url = str(st.secrets["SUPABASE_URL"])
+    raw_url = str(st.secrets["SUPABASE_URL"]).strip().rstrip("/")
     raw_key = clean_ascii(st.secrets["SUPABASE_KEY"])
     return create_client(raw_url, raw_key)
 
@@ -395,7 +410,11 @@ try:
         ])
 except Exception as db_err:
     df_inv, df_crm, df_ads, df_proj = get_fallback_data()
-    st.warning(f"⚠️ 云端数据库连接提示：{db_err}")
+    cloud_connected = False
+    st.warning(tr("云端业务数据读取失败。为防止错误库存或客户记录被写入，已暂停云端写入。请管理员检查 Supabase 配置及数据表。", "Cloud data could not be loaded. Cloud writes are disabled to protect stock and customer records. Ask an administrator to check Supabase configuration and tables."))
+    if is_admin:
+        with st.expander(tr("数据库诊断", "Database diagnostics")):
+            st.code(type(db_err).__name__ + ": " + str(getattr(db_err, "code", "")))
 
 # ================= 侧边栏：账号状态、Xero连接状态、公司抬头、Logo与收款账号 =================
 nav_labels = [tr("销售与报价", "Sales & Quotes"), tr("财务管理", "Finance"), tr("库存管理", "Inventory"), tr("项目与质保", "Projects & Warranty"), tr("客户管理", "CRM"), tr("广告管理", "Advertising"), tr("官网联动", "Website")]
@@ -642,17 +661,17 @@ if nav_index == 0:
         st.markdown(tr("#### 4. 门窗升级 (Doors & Windows - 全系门窗均分黑白两色)", '#### 4. Doors and windows'))
         col_d1, col_d2 = st.columns(2)
         with col_d1:
-            qty_steel_door_b = st.number_input("Steel Single Door - Black ($450)", min_value=0, value=0)
-            qty_single_door_b = st.number_input("Glass Door (Single Opening) - Black ($999)", min_value=0, value=0)
-            qty_double_door_b = st.number_input("Glass Door (Double Opening) - Black ($1,499)", min_value=0, value=0)
-            qty_sliding_door_b = st.number_input("Glass Door (Sliding Door) - Black ($1,499)", min_value=0, value=0)
-            qty_win_black = st.number_input("Double Sliding Windows - Black ($250)", min_value=0, value=0)
+            qty_steel_door_b = st.number_input("Steel Single Door - Black ($450)", min_value=0, value=0, key="quote_qty_steel_door_b")
+            qty_single_door_b = st.number_input("Glass Door (Single Opening) - Black ($999)", min_value=0, value=0, key="quote_qty_single_door_b")
+            qty_double_door_b = st.number_input("Glass Door (Double Opening) - Black ($1,499)", min_value=0, value=0, key="quote_qty_double_door_b")
+            qty_sliding_door_b = st.number_input("Glass Door (Sliding Door) - Black ($1,499)", min_value=0, value=0, key="quote_qty_sliding_door_b")
+            qty_win_black = st.number_input("Double Sliding Windows - Black ($250)", min_value=0, value=0, key="quote_qty_win_black")
         with col_d2:
-            qty_steel_door_w = st.number_input("Steel Single Door - White ($450)", min_value=0, value=0)
-            qty_single_door_w = st.number_input("Glass Door (Single Opening) - White ($999)", min_value=0, value=0)
-            qty_double_door_w = st.number_input("Glass Door (Double Opening) - White ($1,499)", min_value=0, value=0)
-            qty_sliding_door_w = st.number_input("Glass Door (Sliding Door) - White ($1,499)", min_value=0, value=0)
-            qty_win_white = st.number_input("Double Sliding Windows - White ($250)", min_value=0, value=0)
+            qty_steel_door_w = st.number_input("Steel Single Door - White ($450)", min_value=0, value=0, key="quote_qty_steel_door_w")
+            qty_single_door_w = st.number_input("Glass Door (Single Opening) - White ($999)", min_value=0, value=0, key="quote_qty_single_door_w")
+            qty_double_door_w = st.number_input("Glass Door (Double Opening) - White ($1,499)", min_value=0, value=0, key="quote_qty_double_door_w")
+            qty_sliding_door_w = st.number_input("Glass Door (Sliding Door) - White ($1,499)", min_value=0, value=0, key="quote_qty_sliding_door_w")
+            qty_win_white = st.number_input("Double Sliding Windows - White ($250)", min_value=0, value=0, key="quote_qty_win_white")
 
 
         st.markdown(tr("#### 5. 内外装饰板与地板 (按平米计价 + 颜色选择)", '#### 5. Decorative panels and flooring'))
@@ -1131,277 +1150,272 @@ if nav_index == 0:
         xero_df = pd.DataFrame(xero_rows)
         clean_cust_upper = (cust_name.strip() or "CUSTOMER").upper()
         prefix_code = "QU" if "QUOTATION" in doc_type else "INV"
-        quote_fingerprint = hashlib.sha256(json.dumps([doc_number, doc_type, cust_name, cust_email, cust_addr, line_items, deposit_pct], sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+        quote_fingerprint = hashlib.sha256(json.dumps([date_code, st.session_state.username, doc_number, doc_type, cust_name, cust_email, cust_addr, line_items, deposit_pct], sort_keys=True, ensure_ascii=False).encode()).hexdigest()
         if st.session_state.get("quote_fingerprint") != quote_fingerprint:
             st.session_state.quote_fingerprint = quote_fingerprint
             st.session_state.quote_archive_suffix = f"{nz_now:%H%M%S}-{uuid.uuid4().hex[:10]}"
         archive_filename = f"{prefix_code}{date_code}-{clean_cust_upper}-{size_prefix}-{st.session_state.quote_archive_suffix}"
         safe_file_slug = re.sub(r'[\\/*?:"<>|]', "", archive_filename)
 
+        QUOTE_WIDGET_KEYS = ['cw_frame_color', 'cw_qty_input', 'q_inst_4x3', 'q_inst_6x3', 'q_inst_6x4', 'quote_qty_double_door_b', 'quote_qty_double_door_w', 'quote_qty_single_door_b', 'quote_qty_single_door_w', 'quote_qty_sliding_door_b', 'quote_qty_sliding_door_w', 'quote_qty_steel_door_b', 'quote_qty_steel_door_w', 'quote_qty_win_black', 'quote_qty_win_white', 'v2_widget_557', 'v2_widget_566', 'v2_widget_567', 'v2_widget_568', 'v2_widget_632', 'v2_widget_664', 'v2_widget_666', 'v2_widget_670', 'v2_widget_672', 'v2_widget_676', 'v2_widget_678', 'v2_widget_682', 'v2_widget_684', 'v2_widget_693', 'v2_widget_699', 'v2_widget_702', 'v2_widget_705', 'v2_widget_708', 'v2_widget_709', 'v2_widget_716', 'v2_widget_718', 'v2_widget_721', 'v2_widget_723', 'v2_widget_771', 'v2_widget_776']
+        def quote_snapshot():
+            return {"widgets": {k: copy.deepcopy(st.session_state[k]) for k in QUOTE_WIDGET_KEYS if k in st.session_state},
+                    "cabins": copy.deepcopy(st.session_state.quote_cabins),
+                    "addons": copy.deepcopy(st.session_state.custom_addons)}
+
+        def unpack_archive(row):
+            items = row.get("line_items_json") or []
+            if isinstance(items, str):
+                items = json.loads(items)
+            if not isinstance(items, list):
+                raise ValueError("Invalid archive")
+            meta = items[0].get("_magixity_v21", {}) if items else {}
+            return items, meta
+
         def save_quote_to_cloud():
-            if not cloud_connected:
+            if not cloud_connected or not line_items or not cust_name.strip():
+                st.error(tr("请填写客户名称并确认数据库连接及报价明细。", "Enter a customer and ensure database and items are available."))
                 return
             try:
-                record = {
-                    "archive_title": archive_filename,
-                    "doc_number": doc_number.strip(),
-                    "doc_type": doc_type,
-                    "customer_name": cust_name.strip() or "Unnamed Customer",
-                    "customer_contact": cust_email.strip(),
-                    "delivery_address": cust_addr.strip(),
-                    "primary_size": size_prefix,
-                    "subtotal_nzd": round(float(net_total), 2),
-                    "grand_total_nzd": round(float(grand_total), 2),
-                    "deposit_pct": int(deposit_pct),
-                    "line_items_json": json.dumps(line_items, ensure_ascii=False),
-                }
-                if not supabase.table("saved_quotes").select("id").eq("archive_title", archive_filename).execute().data:
+                pdf_bytes = create_corporate_pdf()
+                csv_bytes = xero_df.to_csv(index=False).encode("utf-8")
+                items = copy.deepcopy(line_items)
+                items[0]["_magixity_v21"] = {"owner": st.session_state.username, "snapshot": quote_snapshot(),
+                    "parent": st.session_state.get("quote_parent"), "pdf": base64.b64encode(pdf_bytes).decode("ascii"),
+                    "csv": base64.b64encode(csv_bytes).decode("ascii"), "issued_at": datetime.now(ZoneInfo("Pacific/Auckland")).isoformat()}
+                record = {"archive_title": archive_filename, "doc_number": doc_number.strip(), "doc_type": doc_type,
+                    "customer_name": cust_name.strip(), "customer_contact": cust_email.strip(), "delivery_address": cust_addr.strip(),
+                    "primary_size": size_prefix, "subtotal_nzd": round(float(net_total),2), "grand_total_nzd": round(float(grand_total),2),
+                    "deposit_pct": int(deposit_pct), "line_items_json": json.dumps(items, ensure_ascii=False)}
+                existing = supabase.table("saved_quotes").select("*").eq("archive_title", archive_filename).execute().data
+                if not existing:
                     supabase.table("saved_quotes").insert(record).execute()
+                else:
+                    _, meta = unpack_archive(existing[0])
+                    if meta.get("owner") != st.session_state.username:
+                        raise ValueError("Archive collision")
+                    pdf_bytes = base64.b64decode(meta["pdf"])
+                    csv_bytes = base64.b64decode(meta["csv"])
+                st.session_state["issued_quote"] = {"fingerprint": quote_fingerprint, "pdf": pdf_bytes, "csv": csv_bytes, "name": safe_file_slug}
+                st.success(tr("正式报价已归档。", "Quotation archived."))
             except Exception:
-                st.error("Quote archive failed. Please retry or contact administrator.")
+                st.error(tr("归档失败，未开放下载。请检查数据库后重试。", "Archive failed. Check database and retry."))
 
-        col_b1, col_b2 = st.columns(2)
-        with col_b1:
-            st.download_button(
-                tr("📥 下载并自动归档正式 PDF", 'Download and archive PDF'),
-                data=create_corporate_pdf(),
-                file_name=f"{safe_file_slug}.pdf",
-                mime="application/pdf",
-                type="primary",
-                on_click=save_quote_to_cloud,
-            )
-        with col_b2:
-            st.download_button(
-                tr("📊 导出 Xero 逐行标准 CSV", 'Export Xero CSV'),
-                data=xero_df.to_csv(index=False).encode("utf-8"),
-                file_name=f"Xero_{safe_file_slug}.csv",
-                mime="text/csv",
-                on_click=save_quote_to_cloud,
-            )
-        st.caption(f"📁 自动归档文件名预览：`{safe_file_slug}.pdf`（点击上方下载按钮即自动存入后台档案库）")
+        if st.button(tr("生成正式报价并自动归档", "Issue and archive quotation"), type="primary", key="issue_quote_v21"):
+            save_quote_to_cloud()
+        issued = st.session_state.get("issued_quote", {})
+        if issued.get("fingerprint") == quote_fingerprint:
+            col_b1, col_b2 = st.columns(2)
+            col_b1.download_button(tr("下载正式 PDF", "Download PDF"), issued["pdf"], file_name=issued["name"]+".pdf", mime="application/pdf")
+            col_b2.download_button(tr("导出 Xero CSV", "Export Xero CSV"), issued["csv"], file_name="Xero_"+issued["name"]+".csv", mime="text/csv")
 
-    # --- 历史报价单云端档案库（随时检索、重下PDF、导出Xero CSV） ---
-    st.divider()
-    with st.expander(tr("🗂️ 历史报价单云端档案库（点击调取已归档报价 / 重新下载 PDF / 导出 CSV）", 'Archived quotations'), expanded=False):
-        if cloud_connected:
+        def build_archived_pdf(q_rec, items_list):
+            pdf = CorporatePDF()
+            pdf.set_auto_page_break(auto=True, margin=18)
+            pdf.add_page()
+            NAVY, SLATE, LIGHT_BG, BORDER_GRAY = (27, 54, 93), (90, 100, 115), (245, 247, 250), (218, 224, 232)
+            pdf.set_fill_color(*NAVY)
+            pdf.rect(0, 0, 210, 4.5, style="F")
+            logo_file = get_logo_path()
+            if logo_file and os.path.exists(logo_file):
+                try:
+                    pdf.image(logo_file, x=14, y=11, w=35)
+                except Exception:
+                    pass
+            pdf.set_xy(90, 13)
+            pdf.set_font("Helvetica", "B", 12)
+            pdf.set_text_color(*NAVY)
+            pdf.cell(106, 6, comp_name, ln=True, align="R")
+            pdf.set_font("Helvetica", "", 8.5)
+            pdf.set_text_color(*SLATE)
+            pdf.cell(182, 4.5, comp_addr, ln=True, align="R")
+            pdf.cell(182, 4.5, f"Tel: {comp_phone}  |  Email: {comp_email}", ln=True, align="R")
+            pdf.cell(182, 4.5, "Web: www.magixity.co.nz", ln=True, align="R")
+            pdf.set_font("Helvetica", "B", 9.5)
+            pdf.set_text_color(*NAVY)
+            pdf.cell(182, 6, f"GST Registration No: {comp_gst}", ln=True, align="R")
+            pdf.set_draw_color(*BORDER_GRAY)
+            pdf.line(14, 50, 196, 50)
+            pdf.set_xy(14, 54)
+            pdf.set_font("Helvetica", "B", 17)
+            pdf.cell(182, 8, str(q_rec.get("doc_type") or "FORMAL QUOTATION"), ln=True)
+
+            pdf.set_fill_color(*LIGHT_BG)
+            pdf.rect(14, 65, 105, 27, style="F")
+            pdf.set_xy(18, 68)
+            pdf.set_font("Helvetica", "B", 8)
+            pdf.set_text_color(*SLATE)
+            pdf.cell(95, 4, "PREPARED FOR / BILL TO", ln=True)
+            pdf.set_x(18)
+            pdf.set_font("Helvetica", "B", 10.5)
+            pdf.set_text_color(20, 20, 20)
+            pdf.cell(95, 5.5, str(q_rec.get("customer_name") or ""), ln=True)
+            pdf.set_x(18)
+            pdf.set_font("Helvetica", "", 8.5)
+            pdf.set_text_color(60, 60, 60)
+            if q_rec.get("customer_contact"):
+                pdf.cell(95, 4.5, f"Contact: {q_rec['customer_contact']}", ln=True)
+                pdf.set_x(18)
+            pdf.multi_cell(97, 4.2, f"Delivery / Site: {q_rec.get('delivery_address') or ''}")
+
+            pdf.set_fill_color(*LIGHT_BG)
+            pdf.rect(123, 65, 73, 27, style="F")
+            pdf.set_xy(127, 68)
+            pdf.set_font("Helvetica", "B", 8)
+            pdf.set_text_color(*SLATE)
+            pdf.cell(65, 4, "DOCUMENT DETAILS", ln=True)
+            pdf.set_x(127)
+            pdf.set_font("Helvetica", "", 9)
+            pdf.set_text_color(40, 40, 40)
+            pdf.cell(28, 5.5, "Reference No:", ln=False)
+            pdf.set_font("Helvetica", "B", 9)
+            pdf.cell(37, 5.5, str(q_rec.get("doc_number") or ""), ln=True, align="R")
+            pdf.set_x(127)
+            pdf.set_font("Helvetica", "", 9)
+            pdf.cell(28, 5.5, "Archive Date:", ln=False)
+            pdf.set_font("Helvetica", "B", 9)
+            pdf.cell(37, 5.5, str(q_rec.get("created_at") or "")[:10], ln=True, align="R")
+            pdf.set_x(127)
+            pdf.set_font("Helvetica", "", 9)
+            pdf.cell(28, 5.5, "Currency:", ln=False)
+            pdf.set_font("Helvetica", "B", 9)
+            pdf.cell(37, 5.5, "NZD (New Zealand Dollar)", ln=True, align="R")
+
+            pdf.set_xy(14, 98)
+            pdf.set_fill_color(*NAVY)
+            pdf.set_text_color(255, 255, 255)
+            pdf.set_font("Helvetica", "B", 9)
+            pdf.cell(104, 8.5, "  ITEM & SPECIFICATION", fill=True)
+            pdf.cell(18, 8.5, "QTY", align="C", fill=True)
+            pdf.cell(28, 8.5, "UNIT PRICE", align="R", fill=True)
+            pdf.cell(32, 8.5, "TOTAL (EXCL.)", ln=True, align="R", fill=True)
+
+            pdf.set_font("Helvetica", "", 9)
+            for i_idx, it in enumerate(items_list):
+                ry = pdf.get_y()
+                s_desc = f"{i_idx + 1}. {it['desc']}".encode("latin-1", "replace").decode("latin-1")
+                pdf.set_xy(16, ry + 2)
+                lns = pdf.multi_cell(100, 4.8, s_desc, split_only=True)
+                rh = max(8.5, len(lns) * 4.8 + 4)
+                pdf.set_fill_color(*(LIGHT_BG if i_idx % 2 == 1 else (255, 255, 255)))
+                pdf.rect(14, ry, 182, rh, style="F")
+                pdf.set_xy(16, ry + 2)
+                pdf.set_text_color(30, 30, 30)
+                pdf.multi_cell(100, 4.8, s_desc)
+                pdf.set_xy(118, ry + 2)
+                pdf.cell(18, 5, f"{it['qty']:g}", align="C")
+                pdf.cell(28, 5, f"${it['unit']:,.2f}", align="R")
+                pdf.set_font("Helvetica", "B", 9)
+                pdf.cell(32, 5, f"${it['total']:,.2f}  ", align="R")
+                pdf.set_font("Helvetica", "", 9)
+                pdf.set_draw_color(*BORDER_GRAY)
+                pdf.line(14, ry + rh, 196, ry + rh)
+                pdf.set_y(ry + rh)
+
+            h_sub = float(q_rec.get("subtotal_nzd") or 0)
+            h_grand = float(q_rec.get("grand_total_nzd") or 0)
+            h_gst = round(h_grand - h_sub, 2)
+            pdf.ln(4)
+            pdf.set_x(118)
+            pdf.set_font("Helvetica", "", 9.5)
+            pdf.set_text_color(*SLATE)
+            pdf.cell(44, 6.5, "Subtotal (Excl. GST):", align="R")
+            pdf.set_text_color(20, 20, 20)
+            pdf.cell(34, 6.5, f"${h_sub:,.2f}  ", ln=True, align="R")
+            pdf.set_x(118)
+            pdf.set_text_color(*SLATE)
+            pdf.cell(44, 6.5, "GST (15%):", align="R")
+            pdf.set_text_color(20, 20, 20)
+            pdf.cell(34, 6.5, f"${h_gst:,.2f}  ", ln=True, align="R")
+            pdf.ln(1)
+            pdf.set_x(118)
+            pdf.set_fill_color(*NAVY)
+            pdf.set_text_color(255, 255, 255)
+            pdf.set_font("Helvetica", "B", 10.5)
+            pdf.cell(44, 9.5, "TOTAL (INCL. GST):", align="R", fill=True)
+            pdf.cell(34, 9.5, f"${h_grand:,.2f}  ", ln=True, align="R", fill=True)
+            return bytes(pdf.output())
+
+        def restore_quote(row, meta):
+            snap = meta.get("snapshot")
+            if not snap:
+                return
+            for k in list(st.session_state):
+                if k.startswith(("cabin_model_", "cabin_color_", "cabin_qty_", "addon_name_", "addon_price_", "addon_qty_")) or k in QUOTE_WIDGET_KEYS:
+                    del st.session_state[k]
+            for k, v in snap["widgets"].items():
+                if k in QUOTE_WIDGET_KEYS:
+                    st.session_state[k] = v
+            st.session_state.quote_cabins = copy.deepcopy(snap["cabins"])
+            st.session_state.custom_addons = copy.deepcopy(snap["addons"])
+            if not is_admin:
+                st.session_state["v2_widget_776"] = min(5, int(st.session_state.get("v2_widget_776",0)))
+            st.session_state["last_doc_type"] = row.get("doc_type")
+            prefix = "QU" if "QUOTATION" in str(row.get("doc_type")) else "INV"
+            st.session_state["doc_number_val"] = f"{prefix}-{datetime.now(ZoneInfo('Pacific/Auckland')):%Y%m%d-%H%M%S}-{uuid.uuid4().hex[:6]}"
+            st.session_state["quote_parent"] = row.get("archive_title")
+            st.session_state.pop("issued_quote", None)
+            st.session_state.pop("quote_fingerprint", None)
+
+        def history_panel(key):
+            if not cloud_connected:
+                st.warning(tr("数据库未连接。", "Database unavailable.")); return
             try:
-                sq_res = supabase.table("saved_quotes").select("*").order("created_at", desc=True).limit(100).execute()
-                sq_rows = sq_res.data or []
-            except Exception as sq_err:
-                sq_rows = []
-                st.warning(f"⚠️ 请确认已在 Supabase 创建 saved_quotes 表：{sq_err}")
-
-            if not sq_rows:
-                st.info(tr("暂无已归档报价单。每次生成报价并点击【下载并自动归档正式 PDF】后，会自动保存在这里。", 'No archived quotations yet. Download and archive a PDF to save it here.'))
-            else:
-                q_search = st.text_input(tr("🔍 搜索归档编号 / 客户名称 / 规格（如：DAVE 或 6m x 4m）", 'Search archive number / customer / size'), "", key="search_saved_quotes")
-                filtered_sq = sq_rows
-                if q_search.strip():
-                    kw = q_search.strip().lower()
-                    filtered_sq = [
-                        r for r in sq_rows
-                        if kw in str(r.get("archive_title", "")).lower()
-                        or kw in str(r.get("customer_name", "")).lower()
-                        or kw in str(r.get("primary_size", "")).lower()
-                    ]
-
-                if filtered_sq:
-                    df_sq_view = pd.DataFrame([
-                        {
-                            "归档文件名": r.get("archive_title", ""),
-                            "单据类型": r.get("doc_type", ""),
-                            "客户姓名": r.get("customer_name", ""),
-                            "主要规格": r.get("primary_size", ""),
-                            "税前合计 (Excl. GST)": f"${float(r.get('subtotal_nzd') or 0):,.2f}",
-                            "含税总价 (Incl. GST)": f"${float(r.get('grand_total_nzd') or 0):,.2f}",
-                            "存档时间": str(r.get("created_at", ""))[:16].replace("T", " "),
-                        }
-                        for r in filtered_sq
-                    ])
-                    st.dataframe(df_sq_view, use_container_width=True, hide_index=True)
-
-                    sel_archive_title = st.selectbox(
-                        tr("选择一份历史报价单进行调取或重新下载：", 'Select archived quotation'),
-                        [r.get("archive_title", "") for r in filtered_sq],
-                        key="select_archive_quote"
-                    )
-                    chosen_q = next((r for r in filtered_sq if r.get("archive_title") == sel_archive_title), None)
-                    if chosen_q:
+                rows = []
+                offset = 0
+                while True:
+                    batch = supabase.table("saved_quotes").select("*").order("created_at", desc=True).order("id", desc=True).range(offset, offset+49).execute().data or []
+                    for row in batch:
                         try:
-                            hist_items = json.loads(chosen_q.get("line_items_json") or "[]")
+                            items, meta = unpack_archive(row)
                         except Exception:
-                            hist_items = []
+                            continue
+                        if is_admin or meta.get("owner") == st.session_state.username:
+                            rows.append((row, items, meta))
+                    if len(batch) < 50: break
+                    offset += len(batch)
+            except Exception:
+                st.error(tr("历史报价读取失败。", "Could not load quote history.")); return
+            search = st.text_input(tr("搜索客户、规格、编号", "Search customer, size or reference"), key=key+"_search").strip().lower()
+            order = st.radio(tr("排序", "Sort"), ["new", "old"], format_func=lambda x: tr("最新优先", "Newest first") if x=="new" else tr("最早优先", "Oldest first"), horizontal=True, key=key+"_sort")
+            rows = [x for x in rows if search in " ".join(str(x[0].get(k,"")) for k in ("customer_name","primary_size","archive_title","doc_number")).lower()]
+            if order == "old": rows.reverse()
+            if not rows:
+                st.info(tr("暂无符合条件的历史报价。", "No matching quotations.")); return
+            def label(x):
+                r=x[0]
+                try: dt=pd.Timestamp(r["created_at"]).tz_convert("Pacific/Auckland").strftime("%Y-%m-%d %H:%M:%S")
+                except Exception: dt=str(r.get("created_at",""))
+                return f"{dt} | {r.get('customer_name','')} | {r.get('primary_size','')} | ${float(r.get('grand_total_nzd') or 0):,.2f} | {r.get('doc_number','')}"
+            idx=st.selectbox(tr("选择历史报价", "Select quotation"), range(len(rows)), format_func=lambda i: label(rows[i]), key=key+"_select")
+            r, items, meta = rows[idx]
+            st.caption(f"{r.get('archive_title','')} | {meta.get('owner','—')}")
+            st.dataframe(pd.DataFrame([{k:i.get(k) for k in ("desc","qty","unit","total")} for i in items]), hide_index=True, use_container_width=True)
+            st.metric(tr("历史含税总价", "Archived total incl. GST"), f"${float(r.get('grand_total_nzd') or 0):,.2f}")
+            st.caption(tr("原始付款比例", "Original upfront payment")+f": {r.get('deposit_pct',100)}%")
+            try:
+                pdf_data=base64.b64decode(meta["pdf"]) if meta.get("pdf") else build_archived_pdf(r,items)
+                st.download_button(tr("沿用历史价格 · 下载 PDF", "Original prices · Download PDF"), pdf_data, file_name=str(r.get("archive_title","quote"))+".pdf", mime="application/pdf", key=key+"_pdf")
+            except Exception:
+                st.warning(tr("此旧档案无法生成 PDF。", "PDF unavailable for this legacy record."))
+            if meta.get("csv"):
+                st.download_button(tr("下载原始 Xero CSV", "Download original Xero CSV"), base64.b64decode(meta["csv"]), file_name="Xero_"+str(r.get("archive_title","quote"))+".csv", mime="text/csv", key=key+"_csv")
+            else:
+                legacy_csv = pd.DataFrame([{"ContactName": r.get("customer_name", ""), "InvoiceNumber": r.get("doc_number", ""), "InvoiceDate": str(r.get("created_at", ""))[:10], "DueDate": str(r.get("created_at", ""))[:10], "Description": i["desc"], "Quantity": i["qty"], "UnitAmount": round(i["unit"], 2), "AccountCode": "200", "TaxType": "15% GST on Income"} for i in items]).to_csv(index=False).encode("utf-8")
+                st.download_button(tr("导出历史 Xero CSV", "Export archived Xero CSV"), legacy_csv, file_name="Xero_"+str(r.get("archive_title","quote"))+".csv", mime="text/csv", key=key+"_legacy_csv")
+            if meta.get("snapshot"):
+                st.button(tr("调用配置 · 按最新价格重新报价", "Restore configuration · Reprice"), key=key+"_restore", on_click=restore_quote, args=(r,meta))
+            else:
+                st.caption(tr("旧档案没有完整配置快照，仅可查看历史价格。", "Legacy archive: original prices only; no configuration snapshot."))
 
-                        if hist_items:
-                            st.markdown(f"**📄 档案明细预览：`{chosen_q['archive_title']}`**")
-                            st.dataframe(
-                                pd.DataFrame([
-                                    {"项目 Description": it["desc"], "数量 Qty": it["qty"], "单价 Unit": f"${it['unit']:,.2f}", "小计 Total": f"${it['total']:,.2f}"}
-                                    for it in hist_items
-                                ]),
-                                use_container_width=True,
-                                hide_index=True,
-                            )
+        st.divider()
+        history_switch = getattr(st, "toggle", st.checkbox)
+        if history_switch(tr("历史报价档案", "Quotation history"), value=False, key="quote_history_toggle"):
+            history_panel("quick_history")
 
-                            def build_archived_pdf(q_rec, items_list):
-                                pdf = CorporatePDF()
-                                pdf.set_auto_page_break(auto=True, margin=18)
-                                pdf.add_page()
-                                NAVY, SLATE, LIGHT_BG, BORDER_GRAY = (27, 54, 93), (90, 100, 115), (245, 247, 250), (218, 224, 232)
-                                pdf.set_fill_color(*NAVY)
-                                pdf.rect(0, 0, 210, 4.5, style="F")
-                                logo_file = get_logo_path()
-                                if logo_file and os.path.exists(logo_file):
-                                    try:
-                                        pdf.image(logo_file, x=14, y=11, w=35)
-                                    except Exception:
-                                        pass
-                                pdf.set_xy(90, 13)
-                                pdf.set_font("Helvetica", "B", 12)
-                                pdf.set_text_color(*NAVY)
-                                pdf.cell(106, 6, comp_name, ln=True, align="R")
-                                pdf.set_font("Helvetica", "", 8.5)
-                                pdf.set_text_color(*SLATE)
-                                pdf.cell(182, 4.5, comp_addr, ln=True, align="R")
-                                pdf.cell(182, 4.5, f"Tel: {comp_phone}  |  Email: {comp_email}", ln=True, align="R")
-                                pdf.cell(182, 4.5, "Web: www.magixity.co.nz", ln=True, align="R")
-                                pdf.set_font("Helvetica", "B", 9.5)
-                                pdf.set_text_color(*NAVY)
-                                pdf.cell(182, 6, f"GST Registration No: {comp_gst}", ln=True, align="R")
-                                pdf.set_draw_color(*BORDER_GRAY)
-                                pdf.line(14, 50, 196, 50)
-                                pdf.set_xy(14, 54)
-                                pdf.set_font("Helvetica", "B", 17)
-                                pdf.cell(182, 8, str(q_rec.get("doc_type") or "FORMAL QUOTATION"), ln=True)
-
-                                pdf.set_fill_color(*LIGHT_BG)
-                                pdf.rect(14, 65, 105, 27, style="F")
-                                pdf.set_xy(18, 68)
-                                pdf.set_font("Helvetica", "B", 8)
-                                pdf.set_text_color(*SLATE)
-                                pdf.cell(95, 4, "PREPARED FOR / BILL TO", ln=True)
-                                pdf.set_x(18)
-                                pdf.set_font("Helvetica", "B", 10.5)
-                                pdf.set_text_color(20, 20, 20)
-                                pdf.cell(95, 5.5, str(q_rec.get("customer_name") or ""), ln=True)
-                                pdf.set_x(18)
-                                pdf.set_font("Helvetica", "", 8.5)
-                                pdf.set_text_color(60, 60, 60)
-                                if q_rec.get("customer_contact"):
-                                    pdf.cell(95, 4.5, f"Contact: {q_rec['customer_contact']}", ln=True)
-                                    pdf.set_x(18)
-                                pdf.multi_cell(97, 4.2, f"Delivery / Site: {q_rec.get('delivery_address') or ''}")
-
-                                pdf.set_fill_color(*LIGHT_BG)
-                                pdf.rect(123, 65, 73, 27, style="F")
-                                pdf.set_xy(127, 68)
-                                pdf.set_font("Helvetica", "B", 8)
-                                pdf.set_text_color(*SLATE)
-                                pdf.cell(65, 4, "DOCUMENT DETAILS", ln=True)
-                                pdf.set_x(127)
-                                pdf.set_font("Helvetica", "", 9)
-                                pdf.set_text_color(40, 40, 40)
-                                pdf.cell(28, 5.5, "Reference No:", ln=False)
-                                pdf.set_font("Helvetica", "B", 9)
-                                pdf.cell(37, 5.5, str(q_rec.get("doc_number") or ""), ln=True, align="R")
-                                pdf.set_x(127)
-                                pdf.set_font("Helvetica", "", 9)
-                                pdf.cell(28, 5.5, "Archive Date:", ln=False)
-                                pdf.set_font("Helvetica", "B", 9)
-                                pdf.cell(37, 5.5, str(q_rec.get("created_at") or "")[:10], ln=True, align="R")
-                                pdf.set_x(127)
-                                pdf.set_font("Helvetica", "", 9)
-                                pdf.cell(28, 5.5, "Currency:", ln=False)
-                                pdf.set_font("Helvetica", "B", 9)
-                                pdf.cell(37, 5.5, "NZD (New Zealand Dollar)", ln=True, align="R")
-
-                                pdf.set_xy(14, 98)
-                                pdf.set_fill_color(*NAVY)
-                                pdf.set_text_color(255, 255, 255)
-                                pdf.set_font("Helvetica", "B", 9)
-                                pdf.cell(104, 8.5, "  ITEM & SPECIFICATION", fill=True)
-                                pdf.cell(18, 8.5, "QTY", align="C", fill=True)
-                                pdf.cell(28, 8.5, "UNIT PRICE", align="R", fill=True)
-                                pdf.cell(32, 8.5, "TOTAL (EXCL.)", ln=True, align="R", fill=True)
-
-                                pdf.set_font("Helvetica", "", 9)
-                                for i_idx, it in enumerate(items_list):
-                                    ry = pdf.get_y()
-                                    s_desc = f"{i_idx + 1}. {it['desc']}".encode("latin-1", "replace").decode("latin-1")
-                                    pdf.set_xy(16, ry + 2)
-                                    lns = pdf.multi_cell(100, 4.8, s_desc, split_only=True)
-                                    rh = max(8.5, len(lns) * 4.8 + 4)
-                                    pdf.set_fill_color(*(LIGHT_BG if i_idx % 2 == 1 else (255, 255, 255)))
-                                    pdf.rect(14, ry, 182, rh, style="F")
-                                    pdf.set_xy(16, ry + 2)
-                                    pdf.set_text_color(30, 30, 30)
-                                    pdf.multi_cell(100, 4.8, s_desc)
-                                    pdf.set_xy(118, ry + 2)
-                                    pdf.cell(18, 5, f"{it['qty']:g}", align="C")
-                                    pdf.cell(28, 5, f"${it['unit']:,.2f}", align="R")
-                                    pdf.set_font("Helvetica", "B", 9)
-                                    pdf.cell(32, 5, f"${it['total']:,.2f}  ", align="R")
-                                    pdf.set_font("Helvetica", "", 9)
-                                    pdf.set_draw_color(*BORDER_GRAY)
-                                    pdf.line(14, ry + rh, 196, ry + rh)
-                                    pdf.set_y(ry + rh)
-
-                                h_sub = float(q_rec.get("subtotal_nzd") or 0)
-                                h_grand = float(q_rec.get("grand_total_nzd") or 0)
-                                h_gst = round(h_grand - h_sub, 2)
-                                pdf.ln(4)
-                                pdf.set_x(118)
-                                pdf.set_font("Helvetica", "", 9.5)
-                                pdf.set_text_color(*SLATE)
-                                pdf.cell(44, 6.5, "Subtotal (Excl. GST):", align="R")
-                                pdf.set_text_color(20, 20, 20)
-                                pdf.cell(34, 6.5, f"${h_sub:,.2f}  ", ln=True, align="R")
-                                pdf.set_x(118)
-                                pdf.set_text_color(*SLATE)
-                                pdf.cell(44, 6.5, "GST (15%):", align="R")
-                                pdf.set_text_color(20, 20, 20)
-                                pdf.cell(34, 6.5, f"${h_gst:,.2f}  ", ln=True, align="R")
-                                pdf.ln(1)
-                                pdf.set_x(118)
-                                pdf.set_fill_color(*NAVY)
-                                pdf.set_text_color(255, 255, 255)
-                                pdf.set_font("Helvetica", "B", 10.5)
-                                pdf.cell(44, 9.5, "TOTAL (INCL. GST):", align="R", fill=True)
-                                pdf.cell(34, 9.5, f"${h_grand:,.2f}  ", ln=True, align="R", fill=True)
-                                return bytes(pdf.output())
-
-                            hist_xero_csv = pd.DataFrame([
-                                {
-                                    "ContactName": chosen_q.get("customer_name", ""),
-                                    "InvoiceNumber": chosen_q.get("doc_number", ""),
-                                    "InvoiceDate": str(chosen_q.get("created_at") or "")[:10],
-                                    "DueDate": str(chosen_q.get("created_at") or "")[:10],
-                                    "Description": it["desc"],
-                                    "Quantity": it["qty"],
-                                    "UnitAmount": round(it["unit"], 2),
-                                    "AccountCode": "200",
-                                    "TaxType": "15% GST on Income",
-                                }
-                                for it in hist_items
-                            ]).to_csv(index=False).encode("utf-8")
-
-                            hb1, hb2 = st.columns(2)
-                            with hb1:
-                                st.download_button(
-                                    tr("📥 重新下载此历史报价 PDF", 'Download archived PDF'),
-                                    data=build_archived_pdf(chosen_q, hist_items),
-                                    file_name=f"{chosen_q['archive_title']}.pdf",
-                                    mime="application/pdf",
-                                    key="dl_hist_pdf"
-                                )
-                            with hb2:
-                                st.download_button(
-                                    tr("📊 重新导出此历史报价 Xero CSV", 'Export archived Xero CSV'),
-                                    data=hist_xero_csv,
-                                    file_name=f"Xero_{chosen_q['archive_title']}.csv",
-                                    mime="text/csv",
-                                    key="dl_hist_csv"
-                                )
+    with st.expander(tr("完整历史报价档案库", "Full quotation archive"), expanded=False):
+        if st.checkbox(tr("读取档案库", "Load archive"), key="full_history_load"):
+            history_panel("full_history")
 
 # --- 第 3 段结束 ---
 # --- 第 4 段开始 ---
@@ -1545,7 +1559,7 @@ if is_admin:
                         xl_res = supabase.table("xero_stock_links").select("*").order("updated_at", desc=True).execute()
                         existing_links = xl_res.data or []
                     except Exception as xl_err:
-                        st.warning(f"⚠️ 请确认已在 Supabase 创建 xero_stock_links 表：{xl_err}")
+                        st.warning(tr("云端操作失败，请检查连接及配置。", "Cloud operation failed; check connection and configuration."))
 
                 inv_options_map = {
                     f"{r['发票号 Invoice #']} | {r['客户名称 Contact']} | {r['收款状态']} (${r['含税总额 Total']:,.2f})": r
@@ -1693,7 +1707,7 @@ if nav_index == inv_tab_idx:
             arr_res = supabase.table("stock_arrivals").select("*").order("arrival_date", desc=True).execute()
             arrivals_list = arr_res.data or []
         except Exception as arr_err:
-            st.warning(f"⚠️ 读取到货记录异常：{arr_err}")
+            st.warning(tr("云端操作失败，请检查连接及配置。", "Cloud operation failed; check connection and configuration."))
 
     arrived_sum_map = {m: 0 for m in ALL_INVENTORY_SYNC_ITEMS}
     arrival_history_map = {m: [] for m in ALL_INVENTORY_SYNC_ITEMS}
